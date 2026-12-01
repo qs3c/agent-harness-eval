@@ -1,0 +1,12 @@
+{
+  "name": "agent-harness-eval-ui-tests",
+  "private": true,
+  "description": "Minimal Node.js devDependencies and scripts for Agent Harness Eval static console tests",
+  "scripts": {
+    "test:ui": "node --test tests/*_ui.test.cjs",
+    "test:browser": "node --test tests/home_browser.test.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}

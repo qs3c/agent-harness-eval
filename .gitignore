@@ -20,4 +20,5 @@ dist/
 # Local target configuration and review evidence
 rsi-profiles/*.json
 console_reviews.json
+node_modules/
 docs/interview/
