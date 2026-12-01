@@ -881,3 +881,198 @@ summary {
 .trace-section select {
   width: 100%;
 }
+
+/* Phase 2: Comparison insights & Direct-to-RSI Issue Pool */
+.insight-head {
+  margin-bottom: 16px;
+}
+.insight-head p {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.insight-section {
+  margin-top: 22px;
+}
+.insight-section h3,
+.insight-quadrants h3 {
+  font-size: 15px;
+  margin: 0 0 12px;
+}
+.quadrant-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.quadrant-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 16px 18px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.quadrant-card:hover {
+  border-color: var(--green);
+  background: #f8fbf8;
+}
+.quadrant-card.quadrant-good {
+  background: #eef6ef;
+  border-color: #d3e5d6;
+}
+.quadrant-card.quadrant-right {
+  background: #fdf6ec;
+  border-color: #ecdab8;
+}
+.quadrant-card.quadrant-warn {
+  background: #fcf1f0;
+  border-color: #ebd0cd;
+}
+.quadrant-label {
+  font-size: 12px;
+  color: #4f6359;
+  font-weight: 600;
+}
+.quadrant-value {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.quadrant-card small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.ai-attribution-box {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.ai-attribution-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+.ai-confirm-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #3a4f45;
+  cursor: pointer;
+}
+.ai-attribution-card {
+  margin-top: 12px;
+  padding: 18px 20px;
+  background: #f7faf7;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ai-attribution-card h4 {
+  margin: 14px 0 8px;
+  font-size: 14px;
+}
+.ai-hypothesis-list {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 12px;
+}
+.ai-evidence-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ai-ref-chip {
+  font-size: 11px;
+  padding: 4px 10px;
+  min-height: 28px;
+}
+.issue-pool-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.issue-pool-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+.issue-card {
+  padding: 16px 18px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--green);
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+}
+.issue-card.issue-execution_error {
+  border-left-color: #c25145;
+}
+.issue-card.issue-baseline_only_pass {
+  border-left-color: #c58b2b;
+}
+.issue-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.issue-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.issue-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.issue-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.issue-badge.danger {
+  background: #fbeae8;
+  color: #9e372b;
+}
+.issue-badge.warning {
+  background: #f9efd9;
+  color: #8a5e1a;
+}
+.issue-badge.neutral {
+  background: #eff3ef;
+  color: #4f6359;
+}
+.issue-reason {
+  margin: 0;
+  font-size: 13px;
+  color: #364940;
+}
+.issue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+@media (max-width: 900px) {
+  .quadrant-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

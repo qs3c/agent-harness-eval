@@ -61,6 +61,8 @@ def public_candidate(record, store=None):
             "pr_sync_error",
             "pr_ready_reason",
             "pr_synced_at",
+            "pr_manual_guide",
+            "local_delivery",
             "last_error",
             "source_checkout_dirty_ignored",
             "measured_sources",
@@ -92,7 +94,17 @@ def public_candidate(record, store=None):
                 )
         except (ValueError, OSError, KeyError) as error:
             result.update(can_evaluate=False, evaluation_blocked_reason=str(error))
-    result["can_publish"] = bool(record["profile"].get("github_repository"))
+    from .publication import resolve_delivery
+
+    try:
+        delivery = resolve_delivery(record["profile"])
+        result["delivery_mode"] = delivery["mode"]
+        result["delivery_platform"] = delivery["platform"]
+        result["can_publish"] = True
+    except ValueError:
+        result["delivery_mode"] = record["profile"].get("delivery_mode") or "remote_pr"
+        result["delivery_platform"] = record["profile"].get("hosting_platform") or "github"
+        result["can_publish"] = False
     return result
 
 

@@ -171,4 +171,7 @@ def results(output, experiment, trials, execution, score_kind):
         usage = agent["usage"]["cost_usd"]
         usage["unknown_count"] = max(0, usage["expected"] - usage["recorded"])
         usage["unknown_fraction"] = usage["unknown_count"] / usage["expected"] if usage["expected"] else None
+    from .insights import build_insights
+
+    data["insights"] = build_insights(experiment, selected, data, output=output)
     return data

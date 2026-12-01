@@ -383,8 +383,15 @@ def build_comparison(console, run_id):
     data = detail["measurement"]
     if data["source"] == "harbor":
         # Keep the explicit legacy metric inference for non-official datasets.
-        data["score_kind"] = kind
+        if data.get("score_kind") != kind:
+            data["score_kind"] = kind
+            from ..measurement.insights import build_insights
+
+            data["insights"] = build_insights(
+                detail["experiment"], detail["trials"], data, output=root
+            )
     data.update(
+        allow_live=console.allow_live,
         run={
             k: detail[k]
             for k in ("id", "name", "status", "mode", "grading", "reviews")

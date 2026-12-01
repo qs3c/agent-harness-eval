@@ -1,6 +1,7 @@
 import os
 import re
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -40,6 +41,9 @@ class Profile(Strict):
     required_validation: list[str] = Field(default_factory=lambda: ["build", "targeted", "benchmark-replay"])
     targeted_reproducer: Command | None = None
     targeted_negative_control: Command | None = None
+    delivery_mode: Literal["auto", "local_branch", "remote_pr"] = "auto"
+    hosting_platform: Literal["github", "gitee", "gitlab"] | None = None
+    remote_repository: str | None = Field(default=None, pattern=r"^[\w.-]+(?:/[\w.-]+)+$")
     github_repository: str | None = Field(default=None, pattern=r"^[\w.-]+/[\w.-]+$")
     pr_base: str = Field(default="main", pattern=r"^[\w][\w./-]*$")
 

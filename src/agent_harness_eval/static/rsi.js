@@ -6,10 +6,15 @@ const rsiAssessments = { improved: "本组评测改善", equal: "本组评测持
 const rsiCategories = { agent_provenance: "源码版本", trial_artifact: "任务产物", agent_trace: "Agent 轨迹", verifier_artifact: "评分器输出",
   guardian_incident: "守护事件", manual_intervention: "人工介入记录", manual_intervention_index: "人工介入索引",
   manual_diagnostic_snapshot: "人工诊断快照", legacy_run_watchdog: "历史监控记录" };
-const rsiActionNames = { improve: "分析与改进", evaluate: "父子复评", publish: "发布 / 同步 PR" };
-const rsiPrStates = { draft: "草稿 PR", ready: "待审阅 PR", closed: "PR 已关闭", merged: "PR 已合并" };
+const rsiActionNames = { improve: "分析与改进", evaluate: "父子复评", publish: "交付 / 同步" };
+const rsiPrStates = { draft: "草稿 PR", ready: "待审阅 PR", closed: "PR 已关闭", merged: "PR 已合并", manual_required: "已推送分支（待手动建 PR）" };
 function rsiPrStatus(candidate) {
-  return candidate.pr_url ? rsiPrStates[candidate.pr_state] || "PR 状态待同步" : "未发布";
+  if (candidate.delivery_mode === "local_branch") {
+    return candidate.local_delivery ? `本地分支 ${candidate.local_delivery.branch}` : "未交付本地分支";
+  }
+  if (candidate.pr_url) return rsiPrStates[candidate.pr_state] || "PR 状态待同步";
+  if (candidate.pr_state === "manual_required") return rsiPrStates.manual_required;
+  return "未发布";
 }
 const rsiExecutorNames = { "builtin-opencode": "OpenCode", "builtin-hermes": "Hermes", "builtin-dsh": "DSH" };
 const rsiUi = { tab: "cases", search: "", evidence: new Map(), pending: false };
@@ -163,7 +168,8 @@ async function renderRsi(token, identity, initial = true) {
         const name = el("div"); name.append(link(c.id.slice(0, 8) + " →", "#rsi/" + c.id, "rsi-text-link"), el("p", rsiExecutorNames[c.profile_id] || c.profile_id));
         return [name, c.parent_candidate ? link(c.parent_candidate.slice(0, 8), "#rsi/" + c.parent_candidate) : (c.parent_commit || "").slice(0, 10),
           rsiBadge(rsiPhases[c.phase] || c.phase, c.phase === "validated" ? "success" : ["failed", "interrupted"].includes(c.phase) ? "warning" : "neutral"),
-          rsiAssessments[c.evaluations.at(-1)?.assessment] || "尚未复评", c.pr_url ? link(rsiPrStatus(c) + " ↗", c.pr_url, "rsi-text-link") : "未发布"];
+          rsiAssessments[c.evaluations.at(-1)?.assessment] || "尚未复评",
+          c.pr_url ? link(rsiPrStatus(c) + " ↗", c.pr_url, "rsi-text-link") : rsiBadge(rsiPrStatus(c), c.local_delivery ? "success" : c.pr_state === "manual_required" ? "warning" : "neutral")];
       })));
     }
   }
@@ -358,15 +364,23 @@ async function renderRsiCandidate(token, identity, initial) {
   }
   if (candidate.pr_state === "draft" && candidate.pr_ready_reason) panel.append(el("p", candidate.pr_ready_reason, "rsi-inline-note"));
   if (candidate.pr_synced_at) panel.append(el("p", "PR 状态最后同步：" + time(candidate.pr_synced_at), "rsi-inline-note"));
+  const isLocalDelivery = candidate.delivery_mode === "local_branch";
   const controls = el("div", undefined, "rsi-action-grid"), buttons = [];
-  const nextAction = candidate.phase === "created" ? "improve" : candidate.can_evaluate && !candidate.evaluations.length ? "evaluate" : candidate.can_publish && !candidate.pr_url ? "publish" : "evaluate";
+  const delivered = Boolean(candidate.pr_url || candidate.local_delivery || candidate.pr_manual_guide);
+  const nextAction = candidate.phase === "created" ? "improve" : candidate.can_evaluate && !candidate.evaluations.length ? "evaluate" : candidate.can_publish && !delivered ? "publish" : "evaluate";
   const confirm = el("input"); confirm.type = "checkbox"; confirm.id = "rsi-live";
-  for (const [kind, label, desc] of [["improve", "运行改进", "根据诊断证据修改源码，并执行配置检查。"], ["evaluate", "运行父子复评", "在相同条件下评测父版本与候选；明确改善后自动升级已有草稿 PR。"], ["publish", candidate.pr_url ? "同步 PR" : "发布 PR", "同步验证证据；最新复评明确改善且提交一致时转为待审阅，否则保留草稿。"]]) {
+  const publishLabel = isLocalDelivery
+    ? (candidate.local_delivery ? "校验本地分支" : "交付到本地新分支")
+    : (candidate.pr_url ? "同步 PR" : "发布 PR");
+  const publishDesc = isLocalDelivery
+    ? "在本地源仓库自动创建独立新分支（rsi/fix-...）提交修改并展示 Diff；拒绝覆盖脏工作区。"
+    : "同步验证证据；最新复评明确改善且提交一致时转为待审阅，否则保留草稿（无 CLI 时提供手动建 PR 指引）。";
+  for (const [kind, label, desc] of [["improve", "运行改进", "根据诊断证据修改源码，并执行配置检查。"], ["evaluate", "运行父子复评", "在相同条件下评测父版本与候选；明确改善后自动升级已有草稿 PR。"], ["publish", publishLabel, publishDesc]]) {
     const required = kind === "improve" ? "created" : "validated";
     const reason = active ? "等待当前操作结束" : candidate.phase !== required ? (kind === "improve" ? "该候选已有改进记录" : "需要先通过代码检查") :
       kind === "evaluate" && !candidate.can_evaluate ? (candidate.evaluation_blocked_reason || "执行配置中未指定复评模板") :
       kind === "evaluate" && candidate.evaluation_requires_live && !overview.allow_live ? "真实模型复评未开启：服务需启用 --allow-live" :
-      kind === "publish" && !candidate.can_publish ? "执行配置中未指定 GitHub 仓库" : "";
+      kind === "publish" && !candidate.can_publish ? "执行配置中未指定可交付的目标仓库" : "";
     const card = el("div"), button = rsiButton(label, async () => {
       if (rsiUi.pending) return;
       rsiUi.pending = true; buttons.forEach(b => b.disabled = true); error.textContent = "";
@@ -389,6 +403,31 @@ async function renderRsiCandidate(token, identity, initial) {
   else if (candidate.evaluation_from_case) panel.append(el("p", `原任务重跑：${candidate.evaluation_tasks.join("、")}；父子版本各运行 ${candidate.evaluation_attempts} 次。`, "rsi-inline-note"));
   if (overview.allow_live && candidate.can_evaluate) panel.append(rsiField("确认本次复评的模型调用不设费用上限（内置回归由 DSH 制定方案）", confirm));
   if (candidate.pr_url) panel.append(link("打开 PR ↗", candidate.pr_url, "rsi-text-link"));
+  if (candidate.local_delivery) {
+    const localBox = el("div", undefined, "rsi-delivery-box");
+    localBox.append(
+      el("h3", "本地源码分支交付完成"),
+      el("p", `已在本地源仓库创建独立分支 ${candidate.local_delivery.branch}（提交 ${(candidate.local_delivery.commit || "").slice(0, 12)}），未修改您当前的工作区。`),
+      el("p", `源仓库：${candidate.local_delivery.repository}`, "mono"),
+      el("p", `审阅命令：git -C "${candidate.local_delivery.repository}" diff ${(candidate.local_delivery.parent_commit || "").slice(0, 12)}..${candidate.local_delivery.branch}`, "mono")
+    );
+    if (candidate.local_delivery.diff_stat) localBox.append(el("pre", candidate.local_delivery.diff_stat));
+    panel.append(localBox);
+  }
+  if (candidate.pr_manual_guide) {
+    const guide = candidate.pr_manual_guide;
+    const guideBox = el("div", undefined, "rsi-delivery-box rsi-manual-guide");
+    guideBox.append(
+      el("h3", `${guide.platform_label || guide.platform} 手动建 PR 指引（无 CLI 降级）`),
+      el("p", guide.reason || "已推送候选分支至远端，请通过下方链接完成 PR 创建。"),
+      el("p", `分支：${guide.branch} → ${guide.base} · 仓库：${guide.repository}`, "mono"),
+      link(`前往 ${guide.platform_label || guide.platform} 创建 PR ↗`, guide.create_pr_url, "rsi-text-link")
+    );
+    const steps = el("ol");
+    for (const s of (guide.steps || [])) steps.append(el("li", s));
+    guideBox.append(steps);
+    panel.append(guideBox);
+  }
   panel.append(error); shell.append(panel);
   const diagnosis = rsiPanel("诊断与修改", candidate.diagnosis?.topic || "Agent 分析证据后生成诊断主题。");
   if (candidate.diagnosis) {
@@ -429,9 +468,12 @@ async function renderRsiCandidate(token, identity, initial) {
   if (actions.length) {
     const history = rsiPanel("操作记录"); history.append(table(["操作", "状态", "更新时间", "异常说明"], actions.map(a => [rsiActionNames[a.kind] || a.kind, rsiPhases[a.status] || a.status, time(a.updated), a.error || "—"]))); shell.append(history);
   }
-  for (const [title, text] of [["候选补丁（最多展示 64 KiB）", candidate.patch], ["PR 正文", candidate.pr_body]]) {
+  for (const [title, text, openByDefault] of [["候选补丁（最多展示 64 KiB）", candidate.patch, Boolean(candidate.local_delivery)], ["PR 正文", candidate.pr_body, false]]) {
     if (!text) continue;
-    const section = el("details", undefined, "panel rsi-panel rsi-code"); section.append(el("summary", title), el("pre", text)); shell.append(section);
+    const section = el("details", undefined, "panel rsi-panel rsi-code");
+    if (openByDefault) section.open = true;
+    section.append(el("summary", title), el("pre", text));
+    shell.append(section);
   }
   shell.append(rsiEvidence(source));
 }

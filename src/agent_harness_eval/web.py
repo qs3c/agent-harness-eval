@@ -167,6 +167,31 @@ def create_app(root: Path, allow_live=False, recover=False, *, bind_host="127.0.
     def comparison(run_id: str):
         return console.comparison(run_id)
 
+    @app.post("/api/runs/{run_id}/comparison/insights-summary")
+    def comparison_insights_summary(run_id: str, data: dict):
+        from .measurement.insights import generate_ai_attribution
+
+        allowed_keys = {"left_agent", "right_agent", "confirm_model_call", "model_id"}
+        if not isinstance(data, dict) or set(data) - allowed_keys:
+            raise ValueError("归因请求包含未知字段")
+        left_agent = data.get("left_agent")
+        if not isinstance(left_agent, str) or not left_agent:
+            raise ValueError("请指定目标 Agent（left_agent）")
+        right_agent = data.get("right_agent")
+        if right_agent is not None and not isinstance(right_agent, str):
+            raise ValueError("对比基线（right_agent）必须为字符串或空")
+        model_id = data.get("model_id")
+        if model_id is not None and not isinstance(model_id, str):
+            raise ValueError("模型 ID（model_id）必须为字符串或空")
+        return generate_ai_attribution(
+            console,
+            run_id,
+            left_agent=left_agent,
+            right_agent=right_agent or None,
+            confirm_model_call=data.get("confirm_model_call") is True,
+            model_id=model_id or None,
+        )
+
     @app.get("/api/runs/{run_id}/incidents")
     def incident_list(run_id: str):
         from .console import safe_file
