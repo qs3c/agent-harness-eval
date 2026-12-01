@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -12,6 +13,39 @@ from pydantic import Field
 from ..config import Experiment, Strict, load
 from ..provenance import validate_tree, write_json
 from .safety import now, read_json, safe_file
+
+DATED_TEMPLATE_RE = re.compile(r"-\d{8}$")
+
+
+def classify_template(template_id: str, benchmark_id: str):
+    if benchmark_id == "file-smoke":
+        tier = "self_check"
+        label = "接入自检 (controls)"
+    elif DATED_TEMPLATE_RE.search(template_id):
+        tier = "legacy"
+        label = _benchmark_label(benchmark_id)
+    else:
+        tier = "benchmark"
+        label = _benchmark_label(benchmark_id)
+    return {
+        "tier": tier,
+        "benchmark_label": label,
+        "hidden_by_default": tier != "benchmark",
+    }
+
+
+def _benchmark_label(benchmark_id: str) -> str:
+    if benchmark_id == "file-smoke":
+        return "接入自检 (controls)"
+    if benchmark_id.startswith("swe"):
+        return "SWE-bench"
+    if benchmark_id.startswith("terminal-bench"):
+        return "Terminal-Bench"
+    if benchmark_id.startswith("tau"):
+        return "TAU-bench"
+    if benchmark_id.startswith("paw"):
+        return "PawBench"
+    return benchmark_id
 
 
 class Submission(Strict):
@@ -75,6 +109,7 @@ def list_templates(console):
                 "agents": [a.id for a in exp.agents],
                 "tasks": [p.name for p in exp.benchmark.tasks],
                 "benchmark": exp.benchmark.id,
+                **classify_template(path.stem, exp.benchmark.id),
                 "dataset": exp.benchmark.dataset.model_dump()
                 if exp.benchmark.dataset
                 else None,

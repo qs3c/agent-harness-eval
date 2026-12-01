@@ -54,6 +54,12 @@ class InstructionsInput(BaseModel):
     source_id: str | None = None
 
 
+class PreflightSourceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    repository: str
+    ref: str = "main"
+
+
 class MonitorInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
@@ -67,10 +73,25 @@ def router(console):
     @routes.get("/integrations/executors")
     def executors():
         from ..platform_agents.releases import catalog
+        from ..platform_agents.runtime import runtime_status
         from ..model_pool import ModelPool
         public = ModelPool(console.root).public()
         return {"options": catalog(console.root), "models": public["models"],
-                "model_id": public["bindings"].get("integration"), "allow_live": console.allow_live}
+                "model_id": public["bindings"].get("integration"), "allow_live": console.allow_live,
+                "runtime": runtime_status(console.root)}
+
+    @routes.post("/integrations/runtime/prepare", status_code=202)
+    def prepare_platform_runtime():
+        from ..platform_agents.runtime import queue_prepare_runtime, runtime_status
+
+        job = queue_prepare_runtime(console.root)
+        return {"runtime": runtime_status(console.root), "job": job}
+
+    @routes.post("/integrations/preflight")
+    def preflight_source_endpoint(value: PreflightSourceInput):
+        from .checkout import preflight_source
+
+        return preflight_source(value.repository, value.ref)
 
     @routes.post("/integrations/instructions")
     def external_instructions(value: InstructionsInput):

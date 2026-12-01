@@ -145,6 +145,9 @@ def register(sub):
     p = sub.add_parser("integration-assist-work", help="内部接入 Agent Worker")
     p.add_argument("job")
     p.add_argument("--root", type=Path, required=True)
+    p = sub.add_parser("platform-runtime-work", help="内部通用平台容器准备 Worker")
+    p.add_argument("job")
+    p.add_argument("--root", type=Path, required=True)
 
 
 def dispatch(args):
@@ -205,6 +208,10 @@ def dispatch(args):
             sources.enable(args.source_id, True)
         ensure(args.root)
         return queue_refresh(args.root, args.source_id)
+    if args.command == "platform-runtime-work":
+        from ..platform_agents.runtime import perform as prepare_platform_runtime
+
+        return prepare_platform_runtime(args.root, args.job)
     if args.command == "integration-assist-work":
         from .assistant import perform as assist
 

@@ -4,9 +4,13 @@ import fcntl
 import json
 import os
 import re
+import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -189,6 +193,14 @@ class ModelPool:
                 "key_ref": ref,
             }
             if previous:
+                unchanged = (
+                    not key
+                    and previous.get("name") == entry["name"]
+                    and previous.get("api_base") == entry["api_base"]
+                    and previous.get("messages_base") == entry["messages_base"]
+                )
+                if unchanged and previous.get("last_probe"):
+                    entry["last_probe"] = previous["last_probe"]
                 data["models"][data["models"].index(previous)] = entry
             else:
                 data["models"].append(entry)
@@ -281,6 +293,117 @@ class ModelPool:
                     text = text.replace(value, "[REDACTED]")
         return text
 
+    def probe(self, identity, *, opener=None, timeout=15):
+        self.migrate()
+        with self.locked():
+            data = self._read()
+            entry = next((m for m in data["models"] if m["id"] == identity), None)
+            if not entry:
+                raise ValueError("模型条目不存在")
+            if not entry.get("key_ref"):
+                raise ValueError("模型尚未配置 API Key，请先编辑并填写凭据")
+            api_key = self.credential(entry["key_ref"])
+        result = probe_endpoint(entry, api_key, opener=opener, timeout=timeout)
+        result["message"] = self.redact(result["message"])
+        with self.locked():
+            data = self._read()
+            current = next((m for m in data["models"] if m["id"] == identity), None)
+            if current:
+                current["last_probe"] = result
+                self._write(data)
+        return {"probe": result, **self.public()}
+
+
+def probe_endpoint(entry, api_key, *, opener=None, timeout=15):
+    """Run a minimal explicit Chat Completions probe without leaking credentials."""
+    opener = opener or urlopen
+    base = entry["api_base"].rstrip("/")
+    endpoint = base + "/chat/completions" if base.endswith("/v1") else base + "/v1/chat/completions"
+    payload = json.dumps(
+        {
+            "model": entry["name"],
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+        }
+    ).encode("utf-8")
+    request = Request(
+        endpoint,
+        data=payload,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    started = time.monotonic()
+    checked_at = datetime.now(timezone.utc).isoformat()
+    try:
+        with opener(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            body = response.read(4096).decode("utf-8", errors="replace")
+        latency_ms = int((time.monotonic() - started) * 1000)
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            return {
+                "ok": False,
+                "category": "invalid_response",
+                "status_code": status,
+                "latency_ms": latency_ms,
+                "checked_at": checked_at,
+                "message": "接口返回了非 JSON 响应，请检查 Chat Completions 接口地址是否正确",
+            }
+        if isinstance(parsed, dict) and (parsed.get("choices") or parsed.get("id")):
+            return {
+                "ok": True,
+                "category": "ok",
+                "status_code": status,
+                "latency_ms": latency_ms,
+                "checked_at": checked_at,
+                "message": f"连通性探测通过（{latency_ms} ms）",
+            }
+        return {
+            "ok": False,
+            "category": "invalid_response",
+            "status_code": status,
+            "latency_ms": latency_ms,
+            "checked_at": checked_at,
+            "message": "接口返回成功但缺少标准 Chat Completions 字段，请确认服务兼容 OpenAI 协议",
+        }
+    except HTTPError as exc:
+        latency_ms = int((time.monotonic() - started) * 1000)
+        code = exc.code
+        if code in {401, 403}:
+            category, message = "auth_error", f"鉴权失败（HTTP {code}）：请检查 API Key 是否正确或具备该模型权限"
+        elif code == 404:
+            category, message = "not_found", "接口或模型不存在（HTTP 404）：请检查接口地址与模型 ID"
+        elif code == 429:
+            category, message = "rate_limited", "请求被限流或额度不足（HTTP 429）：请检查账号余额与速率限制"
+        elif code in {400, 422}:
+            category, message = "bad_request", f"模型服务拒绝请求（HTTP {code}）：请检查模型 ID 是否受支持"
+        else:
+            category, message = "server_error", f"模型服务端异常（HTTP {code}）：请稍后重试"
+        return {
+            "ok": False,
+            "category": category,
+            "status_code": code,
+            "latency_ms": latency_ms,
+            "checked_at": checked_at,
+            "message": message,
+        }
+    except (URLError, TimeoutError, OSError) as exc:
+        latency_ms = int((time.monotonic() - started) * 1000)
+        reason = getattr(exc, "reason", exc)
+        return {
+            "ok": False,
+            "category": "network_error",
+            "status_code": None,
+            "latency_ms": latency_ms,
+            "checked_at": checked_at,
+            "message": f"无法连接到模型接口（{reason}）：请检查接口地址、网络或代理设置",
+        }
+
 
 def router(root):
     from fastapi import APIRouter
@@ -303,6 +426,10 @@ def router(root):
     @routes.delete("/models/{identity}")
     def delete(identity: str):
         return pool.delete(identity)
+
+    @routes.post("/models/{identity}/probe")
+    def probe(identity: str):
+        return pool.probe(identity)
 
     @routes.put("/model-bindings")
     def bindings(value: dict[str, str | None]):

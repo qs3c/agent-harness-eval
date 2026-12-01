@@ -54,7 +54,7 @@ def catalog(root):
         try:
             _, receipt = resolve(root, executor)
             entry.update(installed=True, release_id=receipt["release_id"], ready=bool(native))
-            entry["reason"] = "已就绪" if native else "请运行 python scripts/prepare-rsi-runtime.py 准备通用平台容器"
+            entry["reason"] = "已就绪" if native else "尚未准备通用平台容器，请点击「准备平台运行环境」一键初始化"
         except ValueError as error:
             entry["reason"] = str(error)
         result.append(entry)

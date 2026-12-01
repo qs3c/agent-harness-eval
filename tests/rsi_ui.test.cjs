@@ -293,3 +293,24 @@ test('case details retain evidence metadata and link to the diagnosis producing 
   assert.doesNotMatch(doc.body.textContent, /Fix process cleanup/);
   assert.ok([...doc.querySelectorAll('a')].some(a => a.getAttribute('href') === '#rsi/' + candidate.id));
 });
+
+test('model card probe button triggers explicit connectivity check and displays verified state', async t => {
+  let probed = false;
+  let state = {models:[{...poolModel}], bindings:{}, scenes:{experiment:'实验 Agent'}};
+  const {run, doc} = setup(t, async (url, options) => {
+    if (url === `/api/models/${poolModel.id}/probe` && options.method === 'POST') {
+      probed = true;
+      state = {...state, models:[{...poolModel, last_probe:{ok:true, latency_ms:58, message:'连通性探测通过（58 ms）'}}]};
+      return {probe: state.models[0].last_probe, ...state};
+    }
+    return state;
+  }, true);
+  await run('renderModels(0)');
+  assert.match(doc.body.textContent, /连通性尚未探测/);
+  const btn = [...doc.querySelectorAll('button')].find(b => b.textContent === '测试连通性');
+  assert.ok(btn && !btn.disabled);
+  btn.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(probed, true);
+  assert.match(doc.body.textContent, /连通性已验证 · 58 ms/);
+});

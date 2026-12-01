@@ -20,10 +20,37 @@ async function renderModels(token) {
     for (const item of data.models) {
       const card = el("article", undefined, "model-card"), head = el("div", undefined, "model-card-head");
       head.append(el("h3", item.label), rsiBadge(item.has_api_key ? "凭据已配置" : "待配置凭据", item.has_api_key ? "success" : "warning"));
+      const probe = item.last_probe;
+      const probeText = !item.has_api_key
+        ? "未配置凭据，暂无法探测连通性"
+        : !probe
+          ? "连通性尚未探测（点击下方按钮显式测试）"
+          : probe.ok
+            ? `连通性已验证 · ${probe.latency_ms ?? "?"} ms`
+            : `连通性异常 · ${probe.message}`;
+      const probeLine = el("p", probeText, probe ? (probe.ok ? "muted" : "error") : "muted");
       const assigned = Object.entries(data.bindings).filter(([, id]) => id === item.id).map(([scene]) => data.scenes[scene]);
       const actions = el("div", undefined, "rsi-actions");
-      actions.append(rsiButton("编辑", () => modelDialog(token, data, item)), rsiButton("移除", () => modelRemoveDialog(token, data, item)));
-      card.append(head, el("p", item.name, "model-name mono"), el("p", item.api_base, "model-endpoint"), el("p", `最大输出 ${number(item.max_tokens)} · 上下文 ${number(item.context_window)}`, "muted"), el("p", item.messages_base ? "Chat Completions + Messages · 可用于 OpenCode / DSH / Hermes" : "Chat Completions · DSH 需补充 Messages 接口", "muted"), el("p", assigned.length ? "用于：" + assigned.join("、") : "尚未分配使用场景", "model-assignments"), actions);
+      const testBtn = rsiButton("测试连通性", async () => {
+        if (testBtn.disabled) return;
+        testBtn.disabled = true;
+        probeLine.textContent = "正在发起最小连通性探测…";
+        probeLine.className = "muted";
+        try {
+          const result = await api(`/api/models/${item.id}/probe`, {method: "POST", body: "{}"});
+          if (epoch === token) {
+            await renderModels(token);
+            notice(result.probe?.message || "连通性探测完成。");
+          }
+        } catch (err) {
+          probeLine.textContent = err.message;
+          probeLine.className = "error";
+          testBtn.disabled = false;
+        }
+      });
+      testBtn.disabled = !item.has_api_key;
+      actions.append(testBtn, rsiButton("编辑", () => modelDialog(token, data, item)), rsiButton("移除", () => modelRemoveDialog(token, data, item)));
+      card.append(head, el("p", item.name, "model-name mono"), el("p", item.api_base, "model-endpoint"), probeLine, el("p", `最大输出 ${number(item.max_tokens)} · 上下文 ${number(item.context_window)}`, "muted"), el("p", item.messages_base ? "Chat Completions + Messages · 可用于 OpenCode / DSH / Hermes" : "Chat Completions · DSH 需补充 Messages 接口", "muted"), el("p", assigned.length ? "用于：" + assigned.join("、") : "尚未分配使用场景", "model-assignments"), actions);
       cards.append(card);
     }
     pool.append(cards);

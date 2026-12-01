@@ -75,6 +75,35 @@
 .welcome-preparation-head { padding-top: 11px; }
 .welcome-preparation-head h2 { font-size: 21px; font-weight: 600; margin: 0 0 12px; }
 .welcome-preparation-head p { font-size: 12px; }
+.welcome-paths { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
+.welcome-path-tab {
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #d5dfcf;
+  background: #f9fbf5;
+  color: #3a4c3e;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.welcome-path-tab.active {
+  background: #264f40;
+  border-color: #264f40;
+  color: #fff;
+}
+.runtime-prepare-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f5f8f2;
+  border: 1px solid #dce5d9;
+}
+.source-preflight-result ul { margin: 8px 0 0 18px; padding: 0; }
+.source-preflight-result li { margin: 4px 0; }
 .welcome-steps { list-style: none; margin: 0; padding: 0; }
 .welcome-step { display: flex; align-items: center; gap: 22px; padding: 20px 0; border-bottom: 1px solid #e0e6dd; }
 .welcome-step:last-child { border-bottom: 0; }

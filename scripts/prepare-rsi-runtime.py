@@ -1,19 +1,18 @@
 """Build a generic platform container; native agents come from local Releases."""
 import argparse
 import json
-import subprocess
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from agent_harness_eval.platform_agents.runtime import prepare_runtime
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--root", type=Path, default=Path.cwd())
 args = parser.parse_args()
-root = args.root.resolve()
 # This container has no user agent or user source baked into it.
-subprocess.run(["docker", "build", "-t", "agent-harness-eval/platform:1",
-                "-f", str(root / "integrations/rsi/Dockerfile"), str(root / "integrations/rsi")], check=True)
-image = subprocess.check_output(["docker", "image", "inspect", "agent-harness-eval/platform:1",
-                                 "--format", "{{.Id}}"], text=True).strip()
-record = {"schema_version": 1, "image": image}
-(root / ".cache").mkdir(exist_ok=True)
-(root / ".cache/platform-runtime.json").write_text(json.dumps(record, indent=2) + "\n")
+record = prepare_runtime(args.root)
 print(json.dumps(record))

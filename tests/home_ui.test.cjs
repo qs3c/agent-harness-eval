@@ -81,18 +81,38 @@ test('existing configuration or work enters home, even when local storage is una
   assert.equal(window.location.hash, '#home');
 });
 
-test('preparation uses actual evidence; missing credentials do not block a mock evaluation', async t => {
-  const {run, doc, replies} = setup(t, '#welcome');
+test('welcome splits auto vs manual paths, orders auto dependencies, and keeps manual mock-friendly', async t => {
+  const {run, doc, replies, requests} = setup(t, '#welcome');
+  replies['/api/integrations/executors'] = {runtime: {ready: false, active_job: null}, options: []};
   replies['/api/integrations'].releases = [{release_id: 'one'}];
   replies['/api/models'].models = [{has_api_key: false}];
   await run('route()');
+  // Auto path (default): requires model API key first (#models) and offers one-click runtime prepare
+  assert.equal(doc.querySelector('.welcome-intro .primary').hash, '#models');
+  assert.match(doc.querySelector('.welcome-steps').textContent, /配置平台模型与连通性探测/);
+  const runtimeBtn = [...doc.querySelectorAll('.welcome-steps button')].find(b => b.textContent === '一键准备运行环境');
+  assert.ok(runtimeBtn);
+
+  // Switch to manual path: missing credentials do not block mock evaluation
+  doc.querySelector('[data-path="manual"]').click();
   assert.equal(doc.querySelectorAll('.welcome-step.is-ready').length, 1);
   assert.equal(doc.querySelector('.welcome-intro .primary').hash, '#setup');
   assert.match(doc.querySelector('.welcome-steps').textContent, /模拟评测可跳过/);
+
+  // Model configured with pending vs verified connectivity
   replies['/api/models'].models[0].has_api_key = true;
   await run('route()');
   assert.equal(doc.querySelectorAll('.welcome-step.is-ready').length, 2);
   assert.match(doc.querySelector('.welcome-steps').textContent, /连通性待验证/);
+
+  replies['/api/models'].models[0].last_probe = {ok: true, latency_ms: 42};
+  replies['/api/integrations/executors'].runtime.ready = true;
+  await run('route()');
+  doc.querySelector('[data-path="auto"]').click();
+  assert.equal(doc.querySelectorAll('.welcome-step.is-ready').length, 3);
+  assert.match(doc.querySelector('.welcome-steps').textContent, /连通性已验证/);
+  assert.match(doc.querySelector('.welcome-steps').textContent, /平台容器已就绪/);
+  assert.ok(requests.every(([, options]) => !options.method || options.method === 'GET'));
 });
 
 test('partial outage is unknown instead of zero or a false first visit', async t => {

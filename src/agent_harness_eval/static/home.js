@@ -3,6 +3,7 @@
 // Entry preference is local to this browser. Preparation always comes from the API.
 let homePreferred = false;
 let guideInProgress = false;
+let welcomePath = "auto";
 const homePreferenceKey = "agent-harness-eval.home.v1";
 const landingSources = [
   ["runs", "/api/runs", "实验记录"],
@@ -12,13 +13,20 @@ const landingSources = [
 ];
 
 async function loadLandingData() {
-  const results = await Promise.allSettled(landingSources.map(([, path]) => api(path)));
+  const results = await Promise.allSettled([
+    ...landingSources.map(([, path]) => api(path)),
+    api("/api/integrations/executors"),
+  ]);
   const data = { errors: [] };
-  results.forEach((result, i) => {
-    const [key, , label] = landingSources[i];
+  landingSources.forEach(([key, , label], i) => {
+    const result = results[i];
     if (result.status === "fulfilled") data[key] = result.value;
     else data.errors.push(label);
   });
+  const execResult = results[landingSources.length];
+  if (execResult.status === "fulfilled" && execResult.value) {
+    data.executors = execResult.value;
+  }
   return data;
 }
 
@@ -72,17 +80,42 @@ function landingErrors(shell, data, retry) {
   box.append(button); shell.append(box);
 }
 
-function preparation(data) {
+function modelPreparationState(models, { optional = false } = {}) {
+  if (!models) return { done: false, state: "状态未知" };
+  const verified = models.some(m => m.has_api_key && m.last_probe?.ok);
+  const configured = models.some(m => m.has_api_key);
+  if (verified) return { done: true, state: "连通性已验证" };
+  if (configured) return { done: true, state: "已配置凭据 · 连通性待验证" };
+  return { done: false, state: optional ? "模拟评测可跳过" : "待配置" };
+}
+
+function preparation(data, mode = welcomePath) {
   const releases = data.catalog?.releases;
   const models = data.pool?.models;
   const records = data.runs?.runs;
+  const runtime = data.executors?.runtime;
+  if (mode === "manual") {
+    const modelState = modelPreparationState(models, { optional: true });
+    return [
+      { title: "准备 Agent（自行接入）", detail: "在 Agent 接入页生成接入说明，使用你自己的 Codex / Claude Code 等工具完成适配后提交配方，由平台构建并自动做链路自检。", href: "#integrations", action: "生成接入说明", done: !!releases?.length,
+        state: !releases ? "状态未知" : releases.length ? `${releases.length} 个已构建版本` : "待接入", optional: false },
+      { title: "配置评测模型", detail: "添加模型与凭据并验证连通性，用于真实能力对比。想先熟悉流程，可以跳过这步，使用模拟模型。", href: "#models", action: "配置模型", done: modelState.done,
+        state: modelState.state, optional: true },
+      { title: "创建第一次评测", detail: "选择正式 Benchmark 题库与对比基线，预检冻结条件后启动评测。", href: "#setup", action: "创建评测", done: !!records?.length,
+        state: !records ? "状态未知" : records.length ? "已有实验记录" : "待创建", optional: false },
+    ];
+  }
+  const modelState = modelPreparationState(models, { optional: false });
+  const runtimeReady = Boolean(runtime?.ready);
+  const runtimeActive = runtime?.active_job;
+  const runtimeState = !runtime ? "状态未知" : runtimeReady ? "平台容器已就绪" : runtimeActive ? "正在准备中" : "待准备";
   return [
-    { title: "准备 Agent", detail: "接入自己的 Agent，或安装一个开源基线。构建完成后，先用控制任务检查运行链路。", href: "#integrations", action: "接入 Agent", done: !!releases?.length,
+    { title: "配置平台模型与连通性探测", detail: "先添加 API Key 并在模型设置页点击「测试连通性」，确保一键接入与后续评测的模型通道可用。", href: "#models", action: "配置并探测模型", done: modelState.done,
+      state: modelState.state, optional: false },
+    { title: "准备平台运行环境", detail: "一键构建通用平台容器（无需回终端运行脚本），为平台执行器提供隔离运行环境。", href: "#integrations", action: "准备运行环境", done: runtimeReady,
+      state: runtimeState, optional: false, runtimeAction: true, runtimeActive: Boolean(runtimeActive) },
+    { title: "源码预检并提交接入", detail: "填写 GitHub / Gitee / GitLab 仓库地址或本机 Git 绝对路径，轻量预检通过后发起一键接入，完成后即可选题库对比。", href: releases?.length ? "#setup" : "#integrations", action: releases?.length ? "创建评测" : "预检并接入 Agent", done: !!releases?.length,
       state: !releases ? "状态未知" : releases.length ? `${releases.length} 个已构建版本` : "待接入", optional: false },
-    { title: "配置评测模型", detail: "添加模型与凭据，用于真实能力评测。想先熟悉流程，可以跳过这步，使用模拟模型。", href: "#models", action: "配置模型", done: !!models?.some(m => m.has_api_key),
-      state: !models ? "状态未知" : models.some(m => m.has_api_key) ? "已配置凭据 · 连通性待验证" : "模拟评测可跳过", optional: true },
-    { title: "创建第一次评测", detail: "选择 Agent 版本和任务，预检后启动。建议先跑 controls，再开始真实模型对比。", href: "#setup", action: "创建评测", done: !!records?.length,
-      state: !records ? "状态未知" : records.length ? "已有实验记录" : "待创建", optional: false },
   ];
 }
 
@@ -117,9 +150,9 @@ async function renderWelcome(token, initial) {
   top.append(el("span", "开始使用 / GETTING STARTED", "landing-kicker"), skip);
   const hero = el("section", undefined, "welcome-hero"), introduction = el("div", undefined, "welcome-intro");
   const heading = landingHeading("AGENT HARNESS EVAL", "从了解你的 Agent，\n到验证它的进步。", "在相同任务下比较表现，沿着执行证据找到差异，再用一次评测验证改进。让每一个结论，都有来处。");
-  const steps = preparation(data), next = steps.find(s => !s.done && !s.optional);
+  const primaryAction = link("", "#integrations", "button primary");
   const actions = el("div", undefined, "landing-actions");
-  actions.append(link(next ? next.action + " →" : "查看实验结果 →", next?.href || "#runs", "button primary"));
+  actions.append(primaryAction);
   const learn = el("button", "查看准备步骤 ↓", "landing-text-button");
   learn.onclick = () => {
     const target = $("#welcome-steps");
@@ -127,25 +160,78 @@ async function renderWelcome(token, initial) {
     target.scrollIntoView({behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth", block: "start"});
   };
   actions.append(learn);
-  introduction.append(heading, actions, el("p", "从模拟评测开始，无需先配置 API Key。", "welcome-note"));
+  const heroNote = el("p", "", "welcome-note");
+  introduction.append(heading, actions, heroNote);
   hero.append(introduction, welcomeIllustration());
   shell.append(top, hero);
   landingErrors(shell, data, () => renderWelcome(token));
   const guide = el("section", undefined, "welcome-preparation");
   guide.id = "welcome-steps"; guide.tabIndex = -1;
   const guideHead = el("div", undefined, "welcome-preparation-head");
-  guideHead.append(el("div", "YOUR FIRST EXPERIMENT", "eyebrow"), el("h2", "准备好，开始第一次评测"), el("p", "按自己的节奏完成准备，随时可以离开或回来继续。"));
+  const pathSwitch = el("div", undefined, "welcome-paths");
+  pathSwitch.setAttribute("role", "tablist");
+  pathSwitch.setAttribute("aria-label", "选择接入方式");
+  const autoTab = el("button", "一键接入（平台代劳）", "welcome-path-tab");
+  autoTab.type = "button"; autoTab.dataset.path = "auto";
+  const manualTab = el("button", "自行接入（使用自己的工具）", "welcome-path-tab");
+  manualTab.type = "button"; manualTab.dataset.path = "manual";
+  pathSwitch.append(autoTab, manualTab);
+  const pathSummary = el("p");
+  guideHead.append(el("div", "YOUR FIRST EXPERIMENT", "eyebrow"), el("h2", "选择接入路径，完成准备"), pathSwitch, pathSummary);
   const list = el("ol", undefined, "welcome-steps");
-  steps.forEach((step, i) => {
-    const row = el("li", undefined, "welcome-step" + (step.done ? " is-ready" : ""));
-    const text = el("div", undefined, "welcome-step-copy");
-    const title = el("div", undefined, "welcome-step-title");
-    title.append(el("h3", step.title), el("span", step.state, "landing-chip" + (step.done ? " ready" : "")));
-    text.append(title, el("p", step.detail));
-    row.append(el("span", String(i + 1).padStart(2, "0"), "welcome-step-number"), text, link(step.done ? "查看配置 ↗" : step.action + " →", step.href, "landing-text-link"));
-    if (i === 2 && step.done) row.lastChild.replaceWith(link("查看实验 ↗", "#runs", "landing-text-link"));
-    list.append(row);
-  });
+
+  function renderSteps() {
+    autoTab.classList.toggle("active", welcomePath === "auto");
+    manualTab.classList.toggle("active", welcomePath === "manual");
+    autoTab.setAttribute("aria-selected", String(welcomePath === "auto"));
+    manualTab.setAttribute("aria-selected", String(welcomePath === "manual"));
+    pathSummary.textContent = welcomePath === "auto"
+      ? "由平台内置执行器自动分析源码并生成接入配方：先完成模型连通性验证与平台容器准备，再预检源码并一键接入。"
+      : "使用你自己的 Codex、Claude Code 等开发工具完成适配，无需先配置平台模型 API Key，提交配方后由平台统一验收。";
+    heroNote.textContent = welcomePath === "auto"
+      ? "一键接入需先配置模型 API Key 并初始化通用平台容器；也可切换至「自行接入」零模型费用上手。"
+      : "自行接入不消耗平台模型额度；想先熟悉流程可从模拟评测开始。";
+    const steps = preparation(data, welcomePath);
+    const next = steps.find(s => !s.done && !s.optional);
+    primaryAction.textContent = next ? next.action + " →" : "查看实验结果 →";
+    primaryAction.href = next?.href || "#runs";
+    list.replaceChildren();
+    steps.forEach((step, i) => {
+      const row = el("li", undefined, "welcome-step" + (step.done ? " is-ready" : ""));
+      const text = el("div", undefined, "welcome-step-copy");
+      const title = el("div", undefined, "welcome-step-title");
+      title.append(el("h3", step.title), el("span", step.state, "landing-chip" + (step.done ? " ready" : "")));
+      text.append(title, el("p", step.detail));
+      let actionNode = link(step.done ? "查看配置 ↗" : step.action + " →", step.href, "landing-text-link");
+      if (welcomePath === "manual" && i === 2 && step.done) {
+        actionNode = link("查看实验 ↗", "#runs", "landing-text-link");
+      }
+      if (step.runtimeAction && !step.done) {
+        const trigger = el("button", step.runtimeActive ? "准备中…" : "一键准备运行环境", "button");
+        trigger.type = "button";
+        trigger.disabled = step.runtimeActive;
+        trigger.onclick = async () => {
+          trigger.disabled = true;
+          trigger.textContent = "准备中…";
+          try {
+            await api("/api/integrations/runtime/prepare", {method: "POST", body: "{}"});
+            notice("已提交平台运行环境准备作业，可在 Agent 接入页查看进度。");
+            if (epoch === token) await renderWelcome(token);
+          } catch (error) {
+            notice(error.message);
+            trigger.disabled = false;
+            trigger.textContent = "一键准备运行环境";
+          }
+        };
+        actionNode = trigger;
+      }
+      row.append(el("span", String(i + 1).padStart(2, "0"), "welcome-step-number"), text, actionNode);
+      list.append(row);
+    });
+  }
+  autoTab.onclick = () => { welcomePath = "auto"; renderSteps(); };
+  manualTab.onclick = () => { welcomePath = "manual"; renderSteps(); };
+  renderSteps();
   guide.append(guideHead, list); shell.append(guide);
   const after = el("section", undefined, "welcome-after");
   after.append(el("h2", "第一次评测，只是开始。"));

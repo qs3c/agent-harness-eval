@@ -122,3 +122,45 @@ test('unavailable executor and missing fee confirmation prevent automatic submis
   input(window,doc,'接入执行器','dsh');
   assert.equal(button(doc,'开始一键接入').disabled,true);
 });
+
+test('source preflight button displays actionable Chinese suggestions and runtime prepare queues a job', async t => {
+  const {doc,run,window,replies,requests}=setup(t);
+  const config=executorReply();
+  config.runtime={ready:false, active_job:null};
+  replies['/api/integrations/executors']=config;
+  replies['/api/integrations/preflight']={
+    ok:false, category:'auth_required', source_type:'github',
+    summary:'仓库需要鉴权或不存在（可能是私有仓库）',
+    suggestions:['建议先在本机终端 git clone 到本地目录，再填写该本地 Git 绝对路径接入。'],
+    warnings:[]
+  };
+  replies['/api/integrations/runtime/prepare']={runtime:{ready:false, active_job:{id:'job-1', status:'queued'}}, job:{id:'job-1', kind:'platform-runtime', status:'queued'}};
+  await run('renderIntegrations(0)');
+  input(window,doc,'Agent 源码链接','https://github.com/example/private-agent');
+  button(doc,'预检源码地址').click();
+  await new Promise(resolve=>setImmediate(resolve));
+  const preflightReq=requests.find(([url])=>url==='/api/integrations/preflight');
+  assert.deepEqual(JSON.parse(preflightReq[1].body),{repository:'https://github.com/example/private-agent', ref:'main'});
+  assert.match(doc.querySelector('.source-preflight-result').textContent,/私有仓库/);
+  assert.match(doc.querySelector('.source-preflight-result').textContent,/git clone/);
+
+  button(doc,'准备平台运行环境').click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(requests.some(([url,opts])=>url==='/api/integrations/runtime/prepare' && opts.method==='POST'));
+});
+
+test('setup hides controls and dated legacy templates by default and reveals them via advanced toggle', async t => {
+  const {doc,run,window,replies}=setup(t,[{release_id:'a',release:{agent_id:'own'}}]);
+  replies['/api/templates']={templates:[
+    {id:'controls', benchmark:'file-smoke', tier:'self_check', benchmark_label:'接入自检 (controls)', hidden_by_default:true, tasks:['a','b']},
+    {id:'swe-four-agent-new-30-20261017', benchmark:'swe-verified', tier:'legacy', benchmark_label:'SWE-bench', hidden_by_default:true, tasks:['t1','t2']},
+    {id:'terminal-bench-four-agent-cpu30', benchmark:'terminal-bench', tier:'benchmark', benchmark_label:'Terminal-Bench', hidden_by_default:false, tasks:['t1','t2','t3']}
+  ]};
+  await run('renderLocalSetup(0)');
+  const select=doc.querySelector('[aria-label="Benchmark 模板"]');
+  assert.deepEqual([...select.options].map(o=>o.value),['terminal-bench-four-agent-cpu30']);
+  const toggle=doc.querySelector('[aria-label="显示历史带日期模板与内部自检"]');
+  assert.ok(toggle);
+  toggle.checked=true; toggle.dispatchEvent(new window.Event('change',{bubbles:true}));
+  assert.deepEqual([...select.options].map(o=>o.value),['controls','swe-four-agent-new-30-20261017','terminal-bench-four-agent-cpu30']);
+});

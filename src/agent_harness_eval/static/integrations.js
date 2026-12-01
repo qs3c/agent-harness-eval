@@ -9,12 +9,43 @@ function localInput(label, value = "", type = "text") {
   const input = el("input"); input.type = type; input.value = value;
   input.setAttribute("aria-label", label); return input;
 }
-function integrationExecutorControls(config) {
+function runtimePrepareBox(config, token) {
+  const wrap = el("div", undefined, "runtime-prepare-box");
+  const runtime = config.runtime;
+  const active = runtime?.active_job;
+  const ready = Boolean(runtime?.ready);
+  const statusText = !runtime
+    ? "平台运行环境状态未知"
+    : ready
+      ? `平台运行环境已就绪（${(runtime.image || "").slice(0, 19)}）`
+      : active
+        ? `正在准备平台运行环境（${labels[active.status] || active.status}）…`
+        : "尚未准备通用平台容器，点击按钮一键初始化（无需回终端运行脚本）。";
+  const info = el("p", statusText);
+  const prepareBtn = rsiButton(active ? "准备中…" : ready ? "重新准备平台运行环境" : "准备平台运行环境", async () => {
+    if (prepareBtn.disabled) return;
+    prepareBtn.disabled = true;
+    try {
+      await api("/api/integrations/runtime/prepare", {method: "POST", body: "{}"});
+      if (typeof renderIntegrations === "function" && epoch === token) {
+        await renderIntegrations(token);
+      }
+      notice("已提交平台运行环境准备作业，可在下方「接入任务状态」查看进度。");
+    } catch (error) {
+      notice(error.message);
+      prepareBtn.disabled = false;
+    }
+  });
+  prepareBtn.disabled = Boolean(active);
+  wrap.append(info, prepareBtn);
+  return wrap;
+}
+function integrationExecutorControls(config, token) {
   const box = el("div", undefined, "rsi-section-head");
   box.classList.add("integration-executor-options");
   const options = config.options || [];
   const executor = rsiSelect(options.map(o => [o.id, o.name]), "接入执行器");
-  const model = rsiSelect([["", "请选择接入模型"], ...(config.models || []).map(m => [m.id, m.label + " · " + m.name])], "接入模型");
+  const model = rsiSelect([["", "请选择接入模型"], ...(config.models || []).map(m => [m.id, m.label + " · " + m.name + (m.last_probe?.ok ? " · 已验证连通" : "")])], "接入模型");
   model.value = config.model_id || "";
   const paid = localInput("确认本次接入模型费用", "", "checkbox"), state = el("p");
   const controls = {box, executor, model, paid, ready: false, onchange: () => {}};
@@ -24,22 +55,58 @@ function integrationExecutorControls(config) {
     controls.ready = !!(selected?.ready && config.allow_live && selectedModel?.has_api_key && (selected.protocol !== "anthropic-messages" || selectedModel.messages_base) && paid.checked);
     state.textContent = reason; controls.onchange();
   };
-  box.append(rsiField("选择接入 Agent", executor), rsiField("接入模型", model), link("配置模型 →", "#models"),
+  box.append(rsiField("选择接入 Agent", executor), rsiField("接入模型", model), link("配置与测试模型连通性 →", "#models"),
     rsiField("确认本次模型费用（最多 50 次请求、30 分钟；不是金额硬上限）", paid), state,
-    el("p", "首次使用：在下方构建所选内置 Agent，再运行 python scripts/prepare-rsi-runtime.py 准备平台容器。"));
+    runtimePrepareBox(config, token));
   executor.onchange = update; model.onchange = update; paid.onchange = update; update();
   return controls;
 }
+function renderPreflightResult(container, result) {
+  container.replaceChildren();
+  if (!result) return;
+  const box = el("div", undefined, "callout" + (result.ok ? "" : " warning"));
+  box.append(el("strong", result.ok ? "源码预检通过" : "源码预检未通过"), el("p", result.summary || ""));
+  if (result.normalized_repository) {
+    box.append(el("p", `规范化来源：${result.normalized_repository}${result.resolved_sha ? " · " + result.resolved_sha.slice(0, 12) : ""}`, "muted"));
+  }
+  if (result.warnings?.length) {
+    for (const warning of result.warnings) box.append(el("p", "提醒：" + warning, "muted"));
+  }
+  if (result.suggestions?.length) {
+    const list = el("ul");
+    for (const tip of result.suggestions) list.append(el("li", tip));
+    box.append(list);
+  }
+  container.append(box);
+}
 function onboardingPanel(config, token) {
-  const panel = rsiPanel("接入自己的 Agent", "提供源码，选择由谁完成接入。两种方式都由平台构建、检查并保留验收证据。");
+  const panel = rsiPanel("接入自己的 Agent", "支持 GitHub / Gitee / GitLab HTTPS 仓库或本机 Git 目录。建议先预检源码地址，再选择一键接入或自行接入。");
   panel.classList.add("onboarding-panel");
   const url = localInput("Agent 源码链接"), ref = localInput("源码分支或 ref", "main");
+  url.placeholder = "https://github.com/owner/repo、https://gitee.com/owner/repo 或 /绝对路径/my-agent";
+  const preflightResult = el("div", undefined, "source-preflight-result");
   const mode = rsiSelect([["auto", "一键接入"], ["manual", "自行接入"]], "接入方式");
-  const automatic = integrationExecutorControls(config), manual = el("div", undefined, "rsi-section-head");
+  const automatic = integrationExecutorControls(config, token), manual = el("div", undefined, "rsi-section-head");
   const instructions = el("textarea"); instructions.rows = 16; instructions.readOnly = true; instructions.setAttribute("aria-label", "给自己的接入 Agent 的说明"); instructions.style.width = "100%";
   const recipe = localInput("接入配方绝对路径"), message = el("p"); message.setAttribute("role", "status");
   let busy = false;
-  const refresh = () => { automatic.box.hidden = mode.value !== "auto"; manual.hidden = mode.value !== "manual"; start.disabled = busy || !url.value.trim() || !ref.value.trim() || !automatic.ready; submit.disabled = busy || !url.value.trim() || !ref.value.trim() || !recipe.value.trim(); copy.disabled = !instructions.value; };
+  const refresh = () => { automatic.box.hidden = mode.value !== "auto"; manual.hidden = mode.value !== "manual"; preflightBtn.disabled = busy || !url.value.trim() || !ref.value.trim(); start.disabled = busy || !url.value.trim() || !ref.value.trim() || !automatic.ready; submit.disabled = busy || !url.value.trim() || !ref.value.trim() || !recipe.value.trim(); copy.disabled = !instructions.value; };
+  const preflightBtn = rsiButton("预检源码地址", async () => {
+    if (preflightBtn.disabled) return;
+    const request = {repository: url.value.trim(), ref: ref.value.trim()};
+    preflightBtn.disabled = true;
+    message.textContent = "正在进行轻量只读预检…";
+    try {
+      const result = await api("/api/integrations/preflight", {method: "POST", body: JSON.stringify(request)});
+      if (request.repository !== url.value.trim() || request.ref !== ref.value.trim()) return;
+      renderPreflightResult(preflightResult, result);
+      message.textContent = result.summary || "";
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      refresh();
+    }
+  });
   const generate = rsiButton("生成接入说明", async () => {
     const request = {repository:url.value.trim(), ref:ref.value.trim()};
     try { const result = await api("/api/integrations/instructions", {method:"POST", body:JSON.stringify(request)}); if (request.repository !== url.value.trim() || request.ref !== ref.value.trim()) return; instructions.value = result.instructions; message.textContent = "说明已生成，可复制给你自己的开发工具。"; refresh(); }
@@ -66,8 +133,8 @@ function onboardingPanel(config, token) {
   manual.classList.add("integration-manual-options");
   manual.append(el("p", "使用你自己的 Codex、Claude Code 等工具。生成说明不会调用平台模型；完成后把配方和 patch 放到平台主机，再提交配方路径。"), generate, copy, rsiField("接入说明（可复制）", instructions), rsiField("平台主机上的接入配方绝对路径", recipe), submit);
   automatic.onchange = refresh; mode.onchange = refresh;
-  url.oninput = ref.oninput = () => {instructions.value = ""; refresh();}; recipe.oninput = refresh;
-  panel.append(rsiField("Agent 源码链接或平台主机 Git 目录", url), rsiField("分支 / ref", ref), rsiField("接入方式", mode), automatic.box, manual, message);
+  url.oninput = ref.oninput = () => {instructions.value = ""; preflightResult.replaceChildren(); refresh();}; recipe.oninput = refresh;
+  panel.append(rsiField("Agent 源码链接（GitHub / Gitee / GitLab）或本机 Git 绝对路径", url), rsiField("分支 / ref", ref), preflightBtn, preflightResult, rsiField("接入方式", mode), automatic.box, manual, message);
   refresh(); return panel;
 }
 async function renderIntegrations(token) {
@@ -86,7 +153,7 @@ async function renderIntegrations(token) {
       try { await api(`/api/sources/${item.id}/refresh`, {method: "POST", body: "{}"}); await renderIntegrations(token); }
       catch (e) { notice(e.message); }
     }));
-    const repairPath = localInput("修复配方路径"), controls = integrationExecutorControls(executors);
+    const repairPath = localInput("修复配方路径"), controls = integrationExecutorControls(executors, token);
     const assist = rsiButton("用所选 Agent 生成修复候选", async () => {
       if (assist.disabled) return; assist.disabled = true;
       try { await api(`/api/sources/${item.id}/assist`, {method:"POST", body:JSON.stringify({executor:controls.executor.value, model_id:controls.model.value, confirm_paid:controls.paid.checked})}); await renderIntegrations(token); }
@@ -119,14 +186,14 @@ async function renderIntegrations(token) {
     try { await api("/api/integrations/build", {method: "POST", body: JSON.stringify({source: source.value, recipe: recipe.value})}); await renderIntegrations(token); }
     catch (e) { notice(e.message); }
   }, true));
-  const queue = rsiPanel("接入任务状态", "接入生成、构建与来源检查共用作业队列；失败保留错误与证据，取消由 Manager 清理资源。"), rows = [];
-  for (const job of jobs.operations.filter(j => ["integration", "source-refresh", "integration-assist"].includes(j.kind))) {
+  const queue = rsiPanel("接入任务状态", "平台运行环境准备、接入生成、构建与来源检查共用作业队列；失败保留错误与证据，取消由 Manager 清理资源。"), rows = [];
+  for (const job of jobs.operations.filter(j => ["platform-runtime", "integration", "source-refresh", "integration-assist"].includes(j.kind))) {
     const action = el("div");
     if (["queued", "running", "held"].includes(job.status)) action.append(rsiButton("取消", async () => {
       try { await api(`/api/operations/${job.id}/cancel`, {method: "POST", body: "{}"}); await renderIntegrations(token); }
       catch (e) { notice(e.message); }
     }));
-    rows.push([job.id.slice(0, 12), {"integration-assist":"生成接入候选", integration:"Docker 构建", "source-refresh":"来源与验收检查"}[job.kind], labels[job.status] || job.status, job.error || "—", action]);
+    rows.push([job.id.slice(0, 12), {"platform-runtime": "准备平台运行环境", "integration-assist":"生成接入候选", integration:"Docker 构建", "source-refresh":"来源与验收检查"}[job.kind], labels[job.status] || job.status, job.error || "—", action]);
   }
   queue.append(table(["作业", "阶段", "状态", "原因", "操作"], rows), rsiButton("刷新状态", () => renderIntegrations(token)));
   const releases = rsiPanel("已构建版本与接入检查", "先创建一个模拟模型控制实验，再选择它核验该版本。检查不新增模型调用，也不会自行授予完整可比性。");
@@ -162,22 +229,55 @@ async function renderIntegrations(token) {
   view.append(onboarding, queue, sources, releases, builtins, advanced, loop);
 }
 
+function isHiddenTemplate(template) {
+  if (typeof template.hidden_by_default === "boolean") return template.hidden_by_default;
+  return template.benchmark === "file-smoke" || /-\d{8}$/.test(template.id || "");
+}
+function formatTemplateOption(template) {
+  const prefix = template.tier === "self_check" || template.benchmark === "file-smoke"
+    ? "[内部自检] "
+    : template.tier === "legacy" || /-\d{8}$/.test(template.id || "")
+      ? "[历史模板] "
+      : "";
+  const label = template.benchmark_label || template.benchmark;
+  return `${prefix}${label} · ${template.tasks.length} 题 · ${template.id}`;
+}
+
 async function renderLocalSetup(token) {
   const [catalog, templates, pool] = await Promise.all([api("/api/integrations"), api("/api/templates"), api("/api/models")]);
   if (epoch !== token) return;
-  view.replaceChildren(localHeader("用同一模型，比较不同 Harness。", "选择版本与题目，预检冻结条件后启动。先用模拟模型完成接入检查，再进行真实模型实验。"));
+  view.replaceChildren(localHeader("选题库与基线，用同一模型公平对比。", "选择已构建 Agent 与正式 Benchmark 题库，预检冻结条件后启动。接入链路自检（controls）已收归 Agent 接入准入流程。"));
   const panel = rsiPanel("实验条件", "所有被测 Agent 共享本次模型配置。真实执行需要服务开启 --allow-live，并在预检后确认费用。"), form = el("form"), selected = [];
   for (const item of catalog.releases) {
     const box = localInput("选择 " + item.release.agent_id, "", "checkbox");
     selected.push([box, item.release_id]); form.append(rsiField(`${item.release.agent_id} · ${item.release_id.slice(0, 12)}`, box));
   }
   if (!selected.length) form.append(link("先接入或安装 Agent →", "#integrations", "button"));
-  const template = rsiSelect(templates.templates.map(t => [t.id, `${t.benchmark} · ${t.tasks.length} 题 · ${t.id}`]), "Benchmark 模板");
+  const allTemplates = templates.templates || [];
+  const primaryTemplates = allTemplates.filter(t => !isHiddenTemplate(t));
+  const hiddenCount = allTemplates.length - primaryTemplates.length;
+  const showAdvanced = localInput("显示历史带日期模板与内部自检", "", "checkbox");
+  const template = rsiSelect([], "Benchmark 模板");
+  const populateTemplates = () => {
+    const previous = template.value;
+    const visible = showAdvanced.checked || !primaryTemplates.length ? allTemplates : primaryTemplates;
+    template.replaceChildren(...visible.map(t => {
+      const opt = el("option", formatTemplateOption(t));
+      opt.value = t.id;
+      return opt;
+    }));
+    if (visible.some(t => t.id === previous)) template.value = previous;
+  };
+  populateTemplates();
   const mode = rsiSelect([["mock", "模拟模型 · 接入检查"], ["offline", "离线 · 无模型协议检查"], ["live", "真实模型 · 能力对比"]], "模型模式");
   const model = rsiSelect([["", "使用实验模型绑定"], ...pool.models.map(m => [m.id, m.label + " · " + m.name])], "统一模型");
   const count = localInput("题目数", "2", "number"), seed = localInput("抽样种子", "0", "number"); count.min = "1"; count.max = "500";
   const attempts = localInput("每题次数", "1", "number"); attempts.min = "1"; attempts.max = "100";
-  form.append(rsiField("Benchmark / 任务模板", template), rsiField("模型模式", mode), rsiField("统一模型", model), link("配置 API URL、模型 ID 和密钥 →", "#models"), rsiField("题目数", count), rsiField("抽样种子", seed), rsiField("每题次数", attempts));
+  form.append(rsiField("Benchmark 题库", template));
+  if (hiddenCount > 0) {
+    form.append(rsiField(`高级选项：显示历史带日期模板与内部自检（已收拢 ${hiddenCount} 项）`, showAdvanced));
+  }
+  form.append(rsiField("模型模式", mode), rsiField("统一模型", model), link("配置 API URL、模型 ID 和密钥 →", "#models"), rsiField("题目数", count), rsiField("抽样种子", seed), rsiField("每题次数", attempts));
   const review = rsiPanel("执行预检", "预检不调用模型。条件变化后必须重新预检。"), details = el("div");
   const paid = localInput("确认真实模型费用", "", "checkbox"), launch = rsiButton("按这些条件运行", async () => {
     try { launch.disabled = true; const run = await api("/api/runs", {method: "POST", body: JSON.stringify({...frozen.request, preflight_digest: frozen.report.digest, confirm_unbounded: paid.checked})}); location.hash = "#run/" + run.id; }
@@ -203,11 +303,12 @@ async function renderLocalSetup(token) {
   const updateSelection = () => { preview.disabled = !selected.some(([box]) => box.checked) || !template.value; };
   for (const [box] of selected) box.addEventListener("change", updateSelection);
   const updateTasks = () => {
-    const size = templates.templates.find(t => t.id === template.value)?.tasks.length || 0;
+    const size = allTemplates.find(t => t.id === template.value)?.tasks.length || 0;
     count.max = String(Math.min(500, size));
     count.value = String(Math.max(1, Math.min(Number(count.value) || 2, size)));
     updateSelection();
   };
+  showAdvanced.addEventListener("change", () => { populateTemplates(); updateTasks(); });
   template.addEventListener("change", updateTasks);
   updateTasks();
   const updateModel = () => { model.disabled = mode.value !== "live"; };

@@ -10,15 +10,29 @@ from urllib.parse import urlsplit
 from ..workspace.models import identity
 
 
+SUPPORTED_HOSTS = {"github.com": "github", "gitee.com": "gitee", "gitlab.com": "gitlab"}
+
+
 def repository(value):
+    value = (value or "").strip()
     if value.startswith("https://"):
         url = urlsplit(value)
-        if url.hostname != "github.com" or url.username or url.password or url.port or url.query or url.fragment or not re.fullmatch(r"/[\w.-]+/[\w.-]+(?:\.git)?/?", url.path):
-            raise ValueError("Expected a public GitHub repository URL without credentials")
-        return "https://github.com/" + url.path.strip("/").removesuffix(".git").lower() + ".git"
+        if url.username or url.password or url.port or url.query or url.fragment:
+            raise ValueError("仓库地址不能包含凭据、端口、查询参数或片段")
+        if url.hostname not in SUPPORTED_HOSTS:
+            raise ValueError("仅支持 GitHub、Gitee、GitLab 的 HTTPS 仓库地址或本机 Git 绝对路径")
+        pattern = (
+            r"/[\w.-]+(?:/[\w.-]+)+(?:\.git)?/?"
+            if url.hostname == "gitlab.com"
+            else r"/[\w.-]+/[\w.-]+(?:\.git)?/?"
+        )
+        segments = [seg for seg in url.path.strip("/").split("/") if seg]
+        if not re.fullmatch(pattern, url.path) or any(seg in {".", ".."} for seg in segments):
+            raise ValueError("仓库地址格式无效，请使用如 https://github.com/owner/repo 的标准路径")
+        return f"https://{url.hostname}/" + url.path.strip("/").removesuffix(".git").lower() + ".git"
     path = Path(value)
-    if not path.is_absolute() or not (path / ".git").exists():
-        raise ValueError("Expected a GitHub URL or an explicit local Git repository")
+    if not value or not path.is_absolute() or not (path / ".git").exists():
+        raise ValueError("请填写 GitHub / Gitee / GitLab HTTPS 仓库地址，或本机 Git 仓库绝对路径")
     return str(path.resolve())
 
 

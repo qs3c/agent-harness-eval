@@ -281,11 +281,45 @@ async function renderCreate(token) {
   const modelHint = el("p", undefined, "muted"), manage = el("a", "管理全局模型池 →"); manage.href = "#models";
   poolSection.append(rsiField("实验模型", experimentModel), rsiField("守护模型", guardianModel), modelHint, manage);
   form.querySelector(".create-grid > div").append(poolSection);
-  templates.forEach((t) => {
-    const option = el("option", t.name + " · " + modes[t.mode]);
-    option.value = t.id;
-    select.append(option);
-  });
+  const primaryTemplates = templates.filter((t) =>
+    typeof t.hidden_by_default === "boolean"
+      ? !t.hidden_by_default
+      : t.benchmark !== "file-smoke" && !/-\d{8}$/.test(t.id || ""),
+  );
+  const hiddenCount = templates.length - primaryTemplates.length;
+  const showAdvanced = el("input");
+  showAdvanced.type = "checkbox";
+  showAdvanced.setAttribute("aria-label", "显示历史带日期模板与内部自检");
+  function populateCreateTemplates() {
+    const previous = select.value;
+    const visible = showAdvanced.checked || !primaryTemplates.length ? templates : primaryTemplates;
+    select.replaceChildren();
+    visible.forEach((t) => {
+      const prefix =
+        t.tier === "self_check" || t.benchmark === "file-smoke"
+          ? "[内部自检] "
+          : t.tier === "legacy" || /-\d{8}$/.test(t.id || "")
+            ? "[历史模板] "
+            : "";
+      const option = el("option", prefix + t.name + " · " + modes[t.mode]);
+      option.value = t.id;
+      select.append(option);
+    });
+    if (visible.some((t) => t.id === previous)) select.value = previous;
+  }
+  populateCreateTemplates();
+  if (hiddenCount > 0) {
+    const toggleWrap = el("label", undefined, "check-card");
+    toggleWrap.append(
+      showAdvanced,
+      el("span", `高级选项：显示历史带日期模板与内部自检（已收拢 ${hiddenCount} 项）`),
+    );
+    select.closest("label").after(toggleWrap);
+    showAdvanced.onchange = () => {
+      populateCreateTemplates();
+      choose();
+    };
+  }
   function updateCount() {
     const count =
       form.querySelectorAll("[name=agents]:checked").length *
