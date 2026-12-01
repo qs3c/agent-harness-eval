@@ -29,6 +29,7 @@ from .safety import (
 )
 from .submission import (
     Submission,
+    benchmark_catalog,
     freeze_and_submit,
     list_templates,
     prepare_submission,
@@ -86,6 +87,9 @@ class Console:
 
     def templates(self):
         return list_templates(self)
+
+    def benchmarks(self, templates=None):
+        return benchmark_catalog(self, templates=templates)
 
     def prepare(self, data, *, authorization=True):
         return prepare_submission(self, data, authorization=authorization)

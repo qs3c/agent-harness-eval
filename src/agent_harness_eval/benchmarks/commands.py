@@ -17,7 +17,9 @@ def dispatch(args):
     if args.action == "list":
         return [{"id": "controls", "execution": "Harbor", "scorer": "task verifier"},
                 {"id": "harbor-tasks", "execution": "Harbor", "scorer": "task verifier"},
-                {"id": "swe", "execution": "Harbor", "scorer": "versioned official regrade"}]
+                {"id": "swe", "execution": "Harbor", "scorer": "versioned official regrade"},
+                {"id": "tau-bench", "execution": "Harbor", "scorer": "TAU-bench deterministic DB & output verifier + budgeted user_simulator"},
+                {"id": "paw-bench", "execution": "Harbor", "scorer": "PawBench native verifier (pinned agentscope-ai/PawBench)"}]
     from ..config import load
     from ..provenance import write_json
     from .registry import resolve

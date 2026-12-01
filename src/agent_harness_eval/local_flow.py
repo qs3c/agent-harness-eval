@@ -38,7 +38,11 @@ def preflight(console, config, selection=None):
     tasks = {Path(path).name: tree_manifest(Path(path), hash_cache=cache)["sha256"] for path in config["benchmark"]["tasks"]}
     policies = fingerprint(config)
     conditions = {"experiment": config, "selection": selection, "tasks": tasks, "artifacts": artifacts, "policies": policies}
-    paid = config["model"]["mode"] == "live" or bool(config.get("guardian", {}).get("model") if config.get("guardian") else False)
+    paid = (
+        config["model"]["mode"] == "live"
+        or bool(config.get("guardian", {}).get("model") if config.get("guardian") else False)
+        or bool(config.get("user_simulator") and config["user_simulator"].get("mode") == "live")
+    )
     planned = len(tasks) * len(config["agents"]) * config["attempts"]
     free = shutil.disk_usage(console.root).free
     if config["model"]["mode"] == "live":

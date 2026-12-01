@@ -17,6 +17,100 @@ from .safety import now, read_json, safe_file
 DATED_TEMPLATE_RE = re.compile(r"-\d{8}$")
 
 
+BENCHMARK_CATALOG = (
+    {
+        "id": "swe-bench",
+        "name": "SWE-bench",
+        "plugin": "swe",
+        "summary": "代码仓库级真实 Issue 缺陷修复，支持 Harbor 容器执行与官方复评。",
+        "capability_tags": ["代码修复", "仓库级调试", "补丁验证"],
+        "default_sample_count": 10,
+        "resource_estimate": {
+            "cpus": 2,
+            "memory_mb": 4096,
+            "disk_gib_per_task": 2.0,
+            "minutes_per_task": 8,
+            "note": "参考预估，实际受仓库镜像大小与测试集耗时影响",
+        },
+        "source_repo": "princeton-nlp/SWE-bench_Verified",
+        "pinned_revision": None,
+        "supports_user_simulator": False,
+        "prepare_hint": "使用 swe-instrument / 分批模板准备本地 SWE-bench 任务目录",
+    },
+    {
+        "id": "terminal-bench",
+        "name": "Terminal-Bench",
+        "plugin": "harbor-tasks",
+        "summary": "Linux 终端命令、系统排错与脚本自动化评测，保留上游逐题 verifier。",
+        "capability_tags": ["终端操作", "系统排错", "脚本自动化"],
+        "default_sample_count": 10,
+        "resource_estimate": {
+            "cpus": 2,
+            "memory_mb": 4096,
+            "disk_gib_per_task": 1.5,
+            "minutes_per_task": 5,
+            "note": "参考预估，CPU 子集按各题 task.toml 限额执行",
+        },
+        "source_repo": "terminal-bench@2.0",
+        "pinned_revision": "2.0",
+        "supports_user_simulator": False,
+        "prepare_hint": "uv run agent-harness-eval terminal-bench-prepare --dataset terminal-bench@2.0 --cpu-only ...",
+    },
+    {
+        "id": "tau-bench",
+        "name": "TAU-bench",
+        "plugin": "tau-bench",
+        "summary": "多轮用户交互与领域工具调用基准（retail / airline），打通 user_simulator 角色冻结与请求预算计量。",
+        "capability_tags": ["多轮交互", "工具调用", "用户模拟"],
+        "default_sample_count": 10,
+        "resource_estimate": {
+            "cpus": 2,
+            "memory_mb": 2048,
+            "disk_gib_per_task": 0.5,
+            "minutes_per_task": 4,
+            "note": "参考预估，含 Agent 与 user_simulator 双向模型调用",
+        },
+        "source_repo": "https://github.com/sierra-research/tau-bench",
+        "pinned_revision": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+        "supports_user_simulator": True,
+        "prepare_hint": "通过 benchmarks.tau.prepare_from_specs 物化固定修订版 TAU-bench 题集",
+    },
+    {
+        "id": "paw-bench",
+        "name": "PawBench",
+        "plugin": "paw-bench",
+        "summary": "综合 Agentic 工作流、文件/多模态处理与长程规划基准，锁定 agentscope-ai/PawBench 修订版本与原生 verifier。",
+        "capability_tags": ["综合规划", "Agentic 工作流", "工具调用"],
+        "default_sample_count": 10,
+        "resource_estimate": {
+            "cpus": 2,
+            "memory_mb": 4096,
+            "disk_gib_per_task": 1.0,
+            "minutes_per_task": 6,
+            "note": "参考预估，混合评分题需显式启用判分模型后方计入总分",
+        },
+        "source_repo": "https://github.com/agentscope-ai/PawBench",
+        "pinned_revision": "0f794a8bb6c27aa9ee4091b2691fa30e4ed9cc8f",
+        "supports_user_simulator": False,
+        "prepare_hint": "通过 benchmarks.paw.prepare_from_source 从锁定 commit 物化 PawBench 题集",
+    },
+)
+BENCHMARK_BY_ID = {entry["id"]: entry for entry in BENCHMARK_CATALOG}
+
+
+def benchmark_key(benchmark_id: str) -> str | None:
+    lower = (benchmark_id or "").lower()
+    if lower.startswith("swe"):
+        return "swe-bench"
+    if lower.startswith("terminal-bench"):
+        return "terminal-bench"
+    if lower.startswith("tau"):
+        return "tau-bench"
+    if lower.startswith("paw"):
+        return "paw-bench"
+    return None
+
+
 def classify_template(template_id: str, benchmark_id: str):
     if benchmark_id == "file-smoke":
         tier = "self_check"
@@ -37,14 +131,9 @@ def classify_template(template_id: str, benchmark_id: str):
 def _benchmark_label(benchmark_id: str) -> str:
     if benchmark_id == "file-smoke":
         return "接入自检 (controls)"
-    if benchmark_id.startswith("swe"):
-        return "SWE-bench"
-    if benchmark_id.startswith("terminal-bench"):
-        return "Terminal-Bench"
-    if benchmark_id.startswith("tau"):
-        return "TAU-bench"
-    if benchmark_id.startswith("paw"):
-        return "PawBench"
+    key = benchmark_key(benchmark_id)
+    if key and key in BENCHMARK_BY_ID:
+        return BENCHMARK_BY_ID[key]["name"]
     return benchmark_id
 
 
@@ -63,6 +152,8 @@ class Submission(Strict):
     confirm_unbounded: bool = False
     model_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     guardian_model_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    user_simulator_model_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    user_simulator_max_requests: int | None = Field(default=None, ge=1, le=1000)
     releases: list[str] | None = Field(default=None, min_length=1, max_length=8)
     sample_count: int | None = Field(default=None, ge=1, le=500)
     sample_seed: int = 0
@@ -96,6 +187,14 @@ def list_templates(console):
                     m["has_api_key"] for m in console.models.public()["models"]
                 ):
                     error = "请在模型设置中添加实验 Agent 模型"
+        bkey = benchmark_key(exp.benchmark.id)
+        catalog_meta = BENCHMARK_BY_ID.get(bkey) if bkey else None
+        task_count = len(exp.benchmark.tasks)
+        default_sample = (
+            min(catalog_meta["default_sample_count"], task_count)
+            if catalog_meta and task_count
+            else min(2, task_count) if task_count else 1
+        )
         rows.append(
             {
                 "id": path.stem,
@@ -109,6 +208,16 @@ def list_templates(console):
                 "agents": [a.id for a in exp.agents],
                 "tasks": [p.name for p in exp.benchmark.tasks],
                 "benchmark": exp.benchmark.id,
+                "benchmark_key": bkey,
+                "plugin": exp.benchmark.plugin,
+                "capability_tags": list(catalog_meta["capability_tags"]) if catalog_meta else [],
+                "default_sample_count": default_sample,
+                "resource_estimate": dict(catalog_meta["resource_estimate"]) if catalog_meta else None,
+                "supports_user_simulator": bool(
+                    (catalog_meta and catalog_meta["supports_user_simulator"])
+                    or exp.benchmark.plugin == "tau-bench"
+                    or exp.user_simulator is not None
+                ),
                 **classify_template(path.stem, exp.benchmark.id),
                 "dataset": exp.benchmark.dataset.model_dump()
                 if exp.benchmark.dataset
@@ -128,6 +237,48 @@ def list_templates(console):
             }
         )
     return rows
+
+
+def benchmark_catalog(console, templates=None):
+    """Build structured catalog cards for the 4 built-in benchmarks."""
+    rows = templates if templates is not None else list_templates(console)
+    cards = []
+    for entry in BENCHMARK_CATALOG:
+        matched = [
+            row
+            for row in rows
+            if row.get("benchmark_key") == entry["id"] and row.get("tier") == "benchmark"
+        ]
+        ready_templates = [row for row in matched if row.get("available")]
+        preferred = ready_templates[0] if ready_templates else (matched[0] if matched else None)
+        task_count = len(preferred["tasks"]) if preferred else 0
+        default_sample = (
+            min(entry["default_sample_count"], task_count)
+            if task_count > 0
+            else entry["default_sample_count"]
+        )
+        cards.append(
+            {
+                **entry,
+                "ready": bool(ready_templates),
+                "has_template": bool(matched),
+                "default_template_id": preferred["id"] if preferred else None,
+                "task_count": task_count,
+                "default_sample_count": default_sample,
+                "templates": [
+                    {
+                        "id": row["id"],
+                        "name": row["name"],
+                        "task_count": len(row["tasks"]),
+                        "mode": row["mode"],
+                        "available": row["available"],
+                        "error": row["error"],
+                    }
+                    for row in matched
+                ],
+            }
+        )
+    return cards
 
 
 def prepare_submission(console, data, *, authorization=True):
@@ -193,6 +344,53 @@ def prepare_submission(console, data, *, authorization=True):
         and (not console.allow_live or authorization and not request.confirm_unbounded)
     ):
         raise ValueError("守护模型运行需要开启 --allow-live 并确认费用")
+    supports_user_sim = (
+        exp.benchmark.plugin == "tau-bench"
+        or benchmark_key(exp.benchmark.id) == "tau-bench"
+        or exp.user_simulator is not None
+    )
+    if (request.user_simulator_model_id or request.user_simulator_max_requests is not None) and not supports_user_sim:
+        raise ValueError("仅支持用户模拟器的 Benchmark（如 TAU-bench）可配置 user_simulator 模型或预算")
+    if request.user_simulator_model_id and exp.model.mode != "live":
+        raise ValueError("离线和模拟实验不能切换为真实用户模拟器模型")
+    if supports_user_sim:
+        sim_cap = request.user_simulator_max_requests or (
+            exp.user_simulator.policy.budget.max_requests
+            if exp.user_simulator and exp.user_simulator.policy
+            else 64
+        )
+        if exp.model.mode == "live" and (
+            request.user_simulator_model_id
+            or console.models.public()["bindings"].get("user_simulator")
+        ):
+            resolved_sim = console.models.resolve(
+                "user_simulator", request.user_simulator_model_id
+            )
+            sim_policy = dict(resolved_sim.get("policy") or {})
+            sim_policy["budget"] = {"max_requests": sim_cap}
+            exp.user_simulator = type(exp.model).model_validate(
+                {**resolved_sim, "policy": sim_policy}
+            )
+        elif request.user_simulator_max_requests is not None:
+            base_sim = (
+                exp.user_simulator.model_dump(mode="json")
+                if exp.user_simulator is not None
+                else exp.model.model_dump(mode="json")
+            )
+            sim_policy = dict(base_sim.get("policy") or {})
+            sim_policy["budget"] = {"max_requests": sim_cap}
+            base_sim["policy"] = sim_policy
+            exp.user_simulator = type(exp.model).model_validate(base_sim)
+    if exp.user_simulator is not None and exp.user_simulator.mode == "live":
+        if not console.allow_live or authorization and not request.confirm_unbounded:
+            raise ValueError("真实用户模拟器运行需要服务开启 --allow-live 并确认费用")
+        if not (
+            console.models.environment(exp.user_simulator.model_dump()).get(
+                exp.user_simulator.api_key_env
+            )
+            or os.environ.get(exp.user_simulator.api_key_env)
+        ):
+            raise ValueError("服务环境中缺少用户模拟器模型凭据")
     if exp.model.mode == "live":
         if not console.allow_live or authorization and not request.confirm_unbounded:
             raise ValueError(

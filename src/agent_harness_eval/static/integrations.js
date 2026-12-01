@@ -322,6 +322,122 @@ function formatTemplateOption(template) {
   return `${prefix}${label} · ${template.tasks.length} 题 · ${template.id}`;
 }
 
+function formatResourceEstimate(est, sampleCount) {
+  if (!est) return "资源与耗时预估：按题目配置";
+  const count = Math.max(1, Number(sampleCount) || 1);
+  const totalMin = est.minutes_per_task ? est.minutes_per_task * count : null;
+  const memGib = est.memory_mb ? (est.memory_mb / 1024).toFixed(est.memory_mb % 1024 === 0 ? 0 : 1) : "?";
+  const parts = [`${est.cpus ?? "?"} 核 / ${memGib} GiB`];
+  if (est.disk_gib_per_task != null) parts.push(`约 ${est.disk_gib_per_task} GiB/题`);
+  if (est.minutes_per_task != null) {
+    parts.push(`约 ${est.minutes_per_task} 分钟/题（${count} 题约 ${totalMin} 分钟 · 参考预估）`);
+  }
+  return parts.join(" · ");
+}
+
+function renderBenchmarkCatalogWidget(benchmarks, options = {}) {
+  const { getSelectedTemplateId, onSelectBenchmark } = options;
+  const section = el("section", undefined, "benchmark-catalog");
+  const list = Array.isArray(benchmarks) ? benchmarks : [];
+  if (!list.length) return { element: section, sync: () => {} };
+
+  const allTags = [];
+  for (const item of list) {
+    for (const tag of item.capability_tags || []) {
+      if (!allTags.includes(tag)) allTags.push(tag);
+    }
+  }
+  let activeTag = "";
+
+  const header = el("div", undefined, "benchmark-catalog-head");
+  header.append(
+    el("strong", "内置题库目录"),
+    el("span", "按能力标签筛选，点击已就绪题库卡片自动填入模板与默认抽样题量。", "muted"),
+  );
+  const filters = el("div", undefined, "benchmark-filters");
+  filters.setAttribute("role", "group");
+  filters.setAttribute("aria-label", "题库能力标签筛选");
+  const grid = el("div", undefined, "benchmark-cards");
+
+  const renderFilters = () => {
+    filters.replaceChildren();
+    for (const [value, label] of [["", "全部能力"], ...allTags.map(t => [t, t])]) {
+      const btn = el("button", label, "benchmark-filter" + (activeTag === value ? " active" : ""));
+      btn.type = "button";
+      btn.dataset.tag = value;
+      btn.onclick = () => {
+        activeTag = value;
+        renderFilters();
+        renderCards();
+      };
+      filters.append(btn);
+    }
+  };
+
+  const renderCards = () => {
+    const selectedId = getSelectedTemplateId ? getSelectedTemplateId() : null;
+    grid.replaceChildren();
+    const visible = activeTag
+      ? list.filter(item => (item.capability_tags || []).includes(activeTag))
+      : list;
+    for (const item of visible) {
+      const isSelected = Boolean(
+        selectedId && (
+          item.default_template_id === selectedId ||
+          (item.templates || []).some(t => t.id === selectedId)
+        )
+      );
+      const card = el(
+        "article",
+        undefined,
+        "benchmark-card" + (isSelected ? " selected" : "") + (item.has_template ? "" : " unavailable"),
+      );
+      card.dataset.benchmarkId = item.id;
+      const top = el("div", undefined, "benchmark-card-top");
+      const statusText = item.ready
+        ? `已就绪 · ${item.task_count} 题`
+        : item.has_template
+          ? `模板已配置 · ${item.task_count} 题`
+          : "待准备";
+      top.append(
+        el("h3", item.name),
+        el("span", statusText, "badge " + (item.ready ? "completed" : "queued")),
+      );
+      const tags = el("div", undefined, "capability-tags");
+      for (const tag of item.capability_tags || []) {
+        tags.append(el("span", tag, "capability-tag"));
+      }
+      const meta = el("div", undefined, "benchmark-meta");
+      meta.append(
+        el("div", `默认抽样：${item.default_sample_count} 题${item.supports_user_simulator ? " · 含 user_simulator 角色" : ""}`),
+        el("div", formatResourceEstimate(item.resource_estimate, item.default_sample_count), "muted"),
+      );
+      if (item.source_repo) {
+        const rev = item.pinned_revision ? ` @ ${String(item.pinned_revision).slice(0, 12)}` : "";
+        meta.append(el("small", `来源：${item.source_repo}${rev}`, "muted"));
+      }
+      card.append(top, el("p", item.summary, "benchmark-summary"), tags, meta);
+      if (item.has_template && item.default_template_id) {
+        const selectBtn = el("button", isSelected ? "已选中当前题库" : `选用 ${item.name}（默认抽样 ${item.default_sample_count} 题）`, "button" + (isSelected ? "" : " primary"));
+        selectBtn.type = "button";
+        selectBtn.onclick = () => {
+          if (onSelectBenchmark) onSelectBenchmark(item);
+          renderCards();
+        };
+        card.append(selectBtn);
+      } else if (item.prepare_hint) {
+        card.append(el("small", `准备方式：${item.prepare_hint}`, "muted"));
+      }
+      grid.append(card);
+    }
+  };
+
+  renderFilters();
+  renderCards();
+  section.append(header, filters, grid);
+  return { element: section, sync: renderCards };
+}
+
 async function renderLocalSetup(token) {
   const [catalog, templates, pool] = await Promise.all([api("/api/integrations"), api("/api/templates"), api("/api/models")]);
   if (epoch !== token) return;
@@ -354,13 +470,48 @@ async function renderLocalSetup(token) {
   populateTemplates();
   const mode = rsiSelect([["mock", "模拟模型 · 接入检查"], ["offline", "离线 · 无模型协议检查"], ["live", "真实模型 · 能力对比"]], "模型模式");
   const model = rsiSelect([["", "使用实验模型绑定"], ...pool.models.map(m => [m.id, m.label + " · " + m.name])], "统一模型");
+  const userSimModel = rsiSelect([["", "使用用户模拟器默认绑定"], ...pool.models.map(m => [m.id, m.label + " · " + m.name])], "用户模拟器模型");
+  if (pool.bindings?.user_simulator) userSimModel.value = pool.bindings.user_simulator;
+  const userSimCap = localInput("用户模拟器请求上限", "64", "number");
+  userSimCap.min = "1"; userSimCap.max = "1000";
+  const userSimBox = el("div", undefined, "user-sim-fields");
+  userSimBox.append(
+    rsiField("用户模拟器模型（TAU-bench）", userSimModel),
+    rsiField("用户模拟器请求预算上限（次）", userSimCap),
+  );
   const count = localInput("题目数", "2", "number"), seed = localInput("抽样种子", "0", "number"); count.min = "1"; count.max = "500";
   const attempts = localInput("每题次数", "1", "number"); attempts.min = "1"; attempts.max = "100";
+
+  const catalogWidget = renderBenchmarkCatalogWidget(templates.benchmarks || [], {
+    getSelectedTemplateId: () => template.value,
+    onSelectBenchmark: (bench) => {
+      if (!bench.default_template_id) return;
+      if (![...template.options].some(o => o.value === bench.default_template_id)) {
+        showAdvanced.checked = true;
+        populateTemplates();
+      }
+      template.value = bench.default_template_id;
+      count.value = String(bench.default_sample_count || 2);
+      updateTasks();
+      form.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+  });
+  if ((templates.benchmarks || []).length) {
+    form.append(catalogWidget.element);
+  }
   form.append(rsiField("Benchmark 题库", template));
   if (hiddenCount > 0) {
     form.append(rsiField(`高级选项：显示历史带日期模板与内部自检（已收拢 ${hiddenCount} 项）`, showAdvanced));
   }
-  form.append(rsiField("模型模式", mode), rsiField("统一模型", model), link("配置 API URL、模型 ID 和密钥 →", "#models"), rsiField("题目数", count), rsiField("抽样种子", seed), rsiField("每题次数", attempts));
+  form.append(
+    rsiField("模型模式", mode),
+    rsiField("统一模型", model),
+    userSimBox,
+    link("配置 API URL、模型 ID 和密钥 →", "#models"),
+    rsiField("题目数", count),
+    rsiField("抽样种子", seed),
+    rsiField("每题次数", attempts),
+  );
   const review = rsiPanel("执行预检", "预检不调用模型。条件变化后必须重新预检。"), details = el("div");
   const paid = localInput("确认真实模型费用", "", "checkbox"), launch = rsiButton("按这些条件运行", async () => {
     try { launch.disabled = true; const run = await api("/api/runs", {method: "POST", body: JSON.stringify({...frozen.request, preflight_digest: frozen.report.digest, confirm_unbounded: paid.checked})}); location.hash = "#run/" + run.id; }
@@ -368,12 +519,18 @@ async function renderLocalSetup(token) {
   }, true); launch.disabled = true;
   let frozen = null, revision = 0;
   form.oninput = () => { ++revision; frozen = null; launch.disabled = true; details.replaceChildren(el("p", "条件已变更，请重新预检。")); };
+  const currentTemplate = () => allTemplates.find(t => t.id === template.value);
   const preview = rsiButton("预检实验", async () => {
     if (!selected.some(([box]) => box.checked)) { notice("至少选择一个 Agent 版本；首次使用请先接入或安装 Agent。"); return; }
     const requestedRevision = ++revision;
     frozen = null; launch.disabled = true;
+    const active = currentTemplate();
     const request = {template: template.value, releases: selected.filter(([box]) => box.checked).map(([, id]) => id), model_mode: mode.value, sample_count: Number(count.value), sample_seed: Number(seed.value), attempts: Number(attempts.value)};
     if (mode.value === "live" && model.value) request.model_id = model.value;
+    if (active?.supports_user_simulator) {
+      if (mode.value === "live" && userSimModel.value) request.user_simulator_model_id = userSimModel.value;
+      if (Number(userSimCap.value) > 0) request.user_simulator_max_requests = Number(userSimCap.value);
+    }
     try {
       const report = await api("/api/runs/preflight", {method: "POST", body: JSON.stringify(request)});
       if (epoch !== token || revision !== requestedRevision) return;
@@ -385,16 +542,26 @@ async function renderLocalSetup(token) {
   });
   const updateSelection = () => { preview.disabled = !selected.some(([box]) => box.checked) || !template.value; };
   for (const [box] of selected) box.addEventListener("change", updateSelection);
+  const updateUserSim = () => {
+    const active = currentTemplate();
+    const showSim = Boolean(active?.supports_user_simulator);
+    userSimBox.hidden = !showSim;
+    userSimModel.disabled = !showSim || mode.value !== "live";
+    userSimCap.disabled = !showSim;
+  };
   const updateTasks = () => {
-    const size = allTemplates.find(t => t.id === template.value)?.tasks.length || 0;
+    const active = currentTemplate();
+    const size = active?.tasks.length || 0;
     count.max = String(Math.min(500, size));
-    count.value = String(Math.max(1, Math.min(Number(count.value) || 2, size)));
+    count.value = String(Math.max(1, Math.min(Number(count.value) || active?.default_sample_count || 2, size)));
     updateSelection();
+    updateUserSim();
+    catalogWidget.sync();
   };
   showAdvanced.addEventListener("change", () => { populateTemplates(); updateTasks(); });
   template.addEventListener("change", updateTasks);
   updateTasks();
-  const updateModel = () => { model.disabled = mode.value !== "live"; };
+  const updateModel = () => { model.disabled = mode.value !== "live"; updateUserSim(); };
   mode.addEventListener("change", updateModel); updateModel();
   form.onsubmit = e => e.preventDefault(); form.append(preview); panel.append(form);
   review.append(details, rsiField("确认真实模型费用不设美元硬上限", paid), launch, link("查看已有逐题对比 →", "#compare", "button"));

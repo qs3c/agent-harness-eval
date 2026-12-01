@@ -109,8 +109,18 @@ def create_app(root: Path, allow_live=False, recover=False, *, bind_host="127.0.
 
     @app.get("/api/templates")
     def templates():
+        rows = console.templates()
         return {
-            "templates": console.templates(),
+            "templates": rows,
+            "benchmarks": console.benchmarks(rows),
+            "allow_live": allow_live,
+            "blocked": console.blocked,
+        }
+
+    @app.get("/api/benchmarks")
+    def benchmarks():
+        return {
+            "benchmarks": console.benchmarks(),
             "allow_live": allow_live,
             "blocked": console.blocked,
         }

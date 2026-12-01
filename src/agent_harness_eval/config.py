@@ -82,7 +82,7 @@ class EvaluationIdentity(Strict):
 
 class Benchmark(Strict):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
-    plugin: Literal["harbor-tasks", "controls", "swe"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    plugin: Literal["harbor-tasks", "controls", "swe", "tau-bench", "paw-bench"] | None = Field(default=None, exclude_if=lambda value: value is None)
     tasks: list[Path] = Field(min_length=1)
     requires: set[str] = Field(default_factory=lambda: {"filesystem", "shell"})
     primary_metric: str = "reward"
@@ -108,6 +108,7 @@ class Experiment(Strict):
     schema_version: Literal[1] = 1
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
     model: Model = Field(default_factory=Model)
+    user_simulator: Model | None = Field(default=None, exclude_if=lambda value: value is None)
     web_proxy: Literal["device", "direct"] = "device"
     agents: list[Agent] = Field(min_length=1)
     benchmark: Benchmark
@@ -138,6 +139,13 @@ class Experiment(Strict):
             raise ValueError("duplicate tasks")
         if self.model.context_window <= self.model.max_tokens:
             raise ValueError("context_window must exceed max_tokens")
+        if self.user_simulator is not None:
+            if self.user_simulator.context_window <= self.user_simulator.max_tokens:
+                raise ValueError("user_simulator context_window must exceed max_tokens")
+            if self.user_simulator.policy:
+                from .policies.model import freeze
+
+                freeze(self.user_simulator.model_dump(mode="json"), role="user_simulator")
         for agent in self.agents:
             missing = self.benchmark.requires - agent.capabilities
             if missing:

@@ -278,8 +278,21 @@ async function renderCreate(token) {
   const poolSection = rsiPanel("模型分配", "从全局模型池选择；本次选择随实验冻结，不修改场景默认模型。");
   const experimentModel = poolSelect(modelPool, "实验模型", modelPool.bindings.experiment, "使用场景默认 / 模板模型");
   const guardianModel = poolSelect(modelPool, "守护模型", modelPool.bindings.guardian, "使用场景默认 / 模板守护配置");
+  const userSimModel = poolSelect(modelPool, "用户模拟器模型", modelPool.bindings.user_simulator, "使用场景默认用户模拟器模型");
+  const userSimCap = el("input");
+  userSimCap.type = "number";
+  userSimCap.min = "1";
+  userSimCap.max = "1000";
+  userSimCap.value = "64";
+  userSimCap.setAttribute("aria-label", "用户模拟器请求上限");
+  const userSimWrap = el("div", undefined, "user-sim-fields");
+  userSimWrap.hidden = true;
+  userSimWrap.append(
+    rsiField("用户模拟器模型（TAU-bench）", userSimModel),
+    rsiField("用户模拟器请求预算上限（次）", userSimCap),
+  );
   const modelHint = el("p", undefined, "muted"), manage = el("a", "管理全局模型池 →"); manage.href = "#models";
-  poolSection.append(rsiField("实验模型", experimentModel), rsiField("守护模型", guardianModel), modelHint, manage);
+  poolSection.append(rsiField("实验模型", experimentModel), rsiField("守护模型", guardianModel), userSimWrap, modelHint, manage);
   form.querySelector(".create-grid > div").append(poolSection);
   const primaryTemplates = templates.filter((t) =>
     typeof t.hidden_by_default === "boolean"
@@ -308,6 +321,24 @@ async function renderCreate(token) {
     if (visible.some((t) => t.id === previous)) select.value = previous;
   }
   populateCreateTemplates();
+  const catalogWidget =
+    typeof renderBenchmarkCatalogWidget === "function" && Array.isArray(data.benchmarks) && data.benchmarks.length
+      ? renderBenchmarkCatalogWidget(data.benchmarks, {
+          getSelectedTemplateId: () => select.value,
+          onSelectBenchmark: (bench) => {
+            if (!bench.default_template_id) return;
+            if (![...select.options].some((o) => o.value === bench.default_template_id)) {
+              showAdvanced.checked = true;
+              populateCreateTemplates();
+            }
+            select.value = bench.default_template_id;
+            choose(bench.default_sample_count);
+          },
+        })
+      : { element: null, sync: () => {} };
+  if (catalogWidget.element) {
+    select.closest("label").before(catalogWidget.element);
+  }
   if (hiddenCount > 0) {
     const toggleWrap = el("label", undefined, "check-card");
     toggleWrap.append(
@@ -327,7 +358,7 @@ async function renderCreate(token) {
       Number(form.elements.attempts.value);
     $("#expected").textContent = number(count);
   }
-  function choose() {
+  function choose(sampleLimit) {
     const t = templates.find((t) => t.id === select.value);
     if (!t) {
       $("#submit").disabled = true;
@@ -351,19 +382,31 @@ async function renderCreate(token) {
     });
     checks($("#agent-options"), "agents", t.agents);
     checks($("#task-options"), "tasks", t.tasks);
+    if (sampleLimit && sampleLimit < t.tasks.length) {
+      const boxes = [...form.querySelectorAll("[name=tasks]")];
+      boxes.forEach((box, idx) => { box.checked = idx < sampleLimit; });
+    }
+    const estText =
+      t.resource_estimate && typeof formatResourceEstimate === "function"
+        ? " · " + formatResourceEstimate(t.resource_estimate, form.querySelectorAll("[name=tasks]:checked").length)
+        : "";
     $("#template-info").textContent =
-      t.error || `${t.benchmark} · ${modes[t.mode]} · 输入依赖已找到 · ${datasetLabel(t.dataset)}`;
+      t.error || `${t.benchmark} · ${modes[t.mode]} · 输入依赖已找到 · ${datasetLabel(t.dataset)}${estText}`;
     $("#template-info").classList.toggle("warning", !t.available);
     $("#submit").disabled = !t.available || Boolean(data.blocked);
     experimentModel.disabled = t.mode !== "live";
     guardianModel.disabled = t.guardian_mode !== "assist";
+    const showSim = Boolean(t.supports_user_simulator);
+    userSimWrap.hidden = !showSim;
+    userSimModel.disabled = !showSim || t.mode !== "live";
+    userSimCap.disabled = !showSim;
     modelHint.textContent = t.mode !== "live" ? "此模板为离线或模拟实验，保留原模型契约。" : "实验 Agent 共用所选模型；守护模型仅在自主介入模式生效。";
-    modelSummary();
     modelSummary();
     form.elements.confirm_unbounded.checked = false;
     $("#official-regrade-option").hidden = t.official_regrade == null;
     $("#official-regrade-hint").hidden = t.official_regrade == null;
     form.elements.official_regrade.checked = t.official_regrade === true;
+    catalogWidget.sync();
     updateCount();
   }
   function modelSummary() {
@@ -373,7 +416,7 @@ async function renderCreate(token) {
     $("#live-confirm").hidden = t.mode !== "live" && !(t.guardian_mode === "assist" && guardianModel.value);
   }
   experimentModel.onchange = modelSummary; guardianModel.onchange = modelSummary;
-  select.onchange = choose;
+  select.onchange = () => choose();
   form.oninput = updateCount;
   choose();
   form.onsubmit = async (e) => {
@@ -388,6 +431,11 @@ async function renderCreate(token) {
       };
     if (!experimentModel.disabled && experimentModel.value) payload.model_id = experimentModel.value;
     if (!guardianModel.disabled && guardianModel.value) payload.guardian_model_id = guardianModel.value;
+    const active = templates.find(t => t.id === select.value);
+    if (active?.supports_user_simulator) {
+      if (!userSimModel.disabled && userSimModel.value) payload.user_simulator_model_id = userSimModel.value;
+      if (!userSimCap.disabled && Number(userSimCap.value) > 0) payload.user_simulator_max_requests = Number(userSimCap.value);
+    }
     for (const k of [
       "attempts",
       "concurrency",
@@ -402,7 +450,7 @@ async function renderCreate(token) {
       $("#form-error").textContent = "请至少选择一个 Agent 和一个任务。";
       return;
     }
-    if (templates.find(t => t.id === select.value)?.official_regrade != null) {
+    if (active?.official_regrade != null) {
       payload.official_regrade = form.elements.official_regrade.checked;
     }
     const button = $("#submit");
