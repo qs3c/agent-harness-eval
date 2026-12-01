@@ -65,16 +65,61 @@ def freeze(profile, role: Role = "agent"):
     return ModelPolicy(role=role, model=model, settings=settings)
 
 
+REQUIRED_PATHS = frozenset({"primary", "subagent", "compression", "fallback"})
+
+
+def build_coverage(logs_dir, policy):
+    """Independently derive network and path coverage from raw trial evidence."""
+    from pathlib import Path
+
+    from ..provenance import digest as file_digest
+    from ..traces import read_lines
+    from .network import verify_enforcement
+
+    logs = Path(logs_dir)
+    evidence_digests = {}
+    enforcement_path = logs / "network-enforcement.json"
+    network_enforced = False
+    if enforcement_path.is_file() and not enforcement_path.is_symlink():
+        try:
+            record = json.loads(enforcement_path.read_text())
+            network_enforced = verify_enforcement(record, policy.digest)
+            evidence_digests["network-enforcement.json"] = file_digest(enforcement_path)
+        except (OSError, ValueError):
+            network_enforced = False
+
+    requests_path = logs / "policy-requests.jsonl"
+    tested_paths = set()
+    if requests_path.is_file() and not requests_path.is_symlink():
+        evidence_digests["policy-requests.jsonl"] = file_digest(requests_path)
+        for row in read_lines(requests_path):
+            if row.get("policy_digest") == policy.digest and row.get("role") == policy.role:
+                path = row.get("coverage_path", "primary")
+                if path in REQUIRED_PATHS:
+                    tested_paths.add(path)
+
+    return {
+        "network_enforced": network_enforced,
+        "tested_paths": sorted(tested_paths),
+        "evidence_digests": evidence_digests,
+    }
+
+
 def verify_usage(policy, evidence):
     """Report observed consistency separately from unobserved network/role paths."""
     issues = []
     requests = evidence.get("requests", [])
     if not requests:
         issues.append("没有实际模型请求证据")
+    observed_paths = set()
     for row in requests:
         body = row.get("body", {})
         if row.get("policy_digest") != policy.digest or row.get("role") != policy.role:
             issues.append("调用缺少匹配的可信策略/角色标识")
+        else:
+            path = row.get("coverage_path")
+            if path in REQUIRED_PATHS:
+                observed_paths.add(path)
         if body.get("model") != policy.model["name"] or body.get("max_tokens") != policy.model["max_tokens"]:
             issues.append("实际模型或输出限制不一致")
         if any(body.get(key) != value for key, value in policy.settings.parameters.items()):
@@ -83,10 +128,16 @@ def verify_usage(policy, evidence):
     coverage = evidence.get("coverage", {})
     if coverage.get("network_enforced") is not True:
         issues.append("网络旁路覆盖未验证")
-    if policy.role == "agent" and set(coverage.get("tested_paths", [])) != {"primary", "subagent", "compression", "fallback"}:
-        issues.append("主/子 Agent、压缩与回退路径覆盖不完整")
+    declared_paths = set(coverage.get("tested_paths", []))
+    if policy.role == "agent":
+        if declared_paths != REQUIRED_PATHS:
+            issues.append("主/子 Agent、压缩与回退路径覆盖不完整")
+        elif observed_paths and not (REQUIRED_PATHS <= observed_paths):
+            issues.append("主/子 Agent、压缩与回退路径覆盖未在可信中继请求中完整观察到")
     if not policy.settings.parameters:
         issues.append("未指定统一采样/推理参数")
     return {"policy_digest": policy.digest, "passed": not issues, "reasons": sorted(set(issues)),
             "observed_requests": len(requests), "observed_consistent": observed_consistent,
+            "coverage": {"network_enforced": coverage.get("network_enforced") is True,
+                         "tested_paths": sorted(declared_paths)},
             "cost_usd": evidence.get("cost_usd")}

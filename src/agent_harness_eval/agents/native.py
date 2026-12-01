@@ -50,7 +50,7 @@ class Native(BaseInstalledAgent):
             policy = freeze(self.model_config, "agent")
             await environment.upload_file(source, "/installed-agent/policy_upstream.py")
             await environment.upload_file(source, "/logs/agent/policy_upstream.py")
-            for name in ("policy_runtime.py", "policy_model.py"):
+            for name in ("policy_runtime.py", "policy_model.py", "network_probe.py"):
                 await environment.upload_file(source.with_name(name), "/installed-agent/" + name)
             wrapper = source.with_name("policy_model.py")
             await environment.upload_file(wrapper, "/installed-agent/model_server.py")
@@ -118,6 +118,11 @@ class Native(BaseInstalledAgent):
     def wrap_model(self, command):
         trust_env = "SSL_CERT_FILE=/installed-agent/model-ca.pem " if self.model_config.get("mode") == "live" else ""
         ready = "import socket,time\nfor _ in range(100):\n try:\n  socket.create_connection(('127.0.0.1',18765),.1).close(); break\n except OSError: time.sleep(.05)\nelse: raise RuntimeError('model relay did not start')"
+        probe = (
+            "python3 /installed-agent/network_probe.py && "
+            if self.model_config.get("policy") is not None
+            else ""
+        )
         return (
             "env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy "
             + trust_env
@@ -126,6 +131,7 @@ class Native(BaseInstalledAgent):
             + "python3 -c "
             + shlex.quote(ready)
             + " && "
+            + probe
             + command
         )
 
@@ -150,10 +156,13 @@ class Native(BaseInstalledAgent):
         }
         (self.logs_dir / "coverage.json").write_text(json.dumps(coverage, indent=2))
         if self.model_config.get("policy") is not None:
-            from ..policies.model import freeze, verify_usage
+            from ..policies.model import build_coverage, freeze, verify_usage
             from ..traces import read_lines
 
-            report = verify_usage(freeze(self.model_config, "agent"), {
-                "requests": read_lines(self.logs_dir / "policy-requests.jsonl"), "cost_usd": context.cost_usd})
+            policy = freeze(self.model_config, "agent")
+            report = verify_usage(policy, {
+                "requests": read_lines(self.logs_dir / "policy-requests.jsonl"),
+                "coverage": build_coverage(self.logs_dir, policy),
+                "cost_usd": context.cost_usd})
             (self.logs_dir / "model-policy-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
             context.metadata["model_policy"] = report

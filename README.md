@@ -31,7 +31,7 @@
 2. Docker 隔离构建并记录不可变 Release 身份与产物哈希。
 3. 执行至少两次完整隔离控制尝试，核验来源、正常结束的标准响应和原始证据。
 
-**Runnable** 表示当前任务与环境下协议可运行，不要求题目得满分。**Diagnosable** 还要求模型请求及原生工具调用/结果证据。**Comparable** 当前未认证：成功运行不证明完整模型和网络覆盖。题目得分由 benchmark 的独立 verifier 判断。未知仓库不保证零配置成功；失败原因与证据保留供修复。
+**Runnable** 表示当前任务与环境下协议可运行，不要求题目得满分。**Diagnosable** 还要求模型请求及原生工具调用/结果证据。**Comparable** 由平台独立核验原始证据（冻结模型策略、容器无旁路网络隔离探针 `network-enforcement.json` 以及 `primary / subagent / compression / fallback` 四条路径的可信中继请求 `policy-requests.jsonl`），仅在全部尝试证据完整匹配时授予；缺失证据或自报通过仍不授予。题目得分由 benchmark 的独立 verifier 判断。未知仓库不保证零配置成功；失败原因与证据保留供修复。
 
 已登记来源可在“统一验收与源码跟踪”提交修复配方，或明确发起一次自动修复。普通更新须重新准入，历史实验不随源码变化；详见[源码跟踪](docs/source-tracking.md)。
 
@@ -76,6 +76,7 @@ SWE 补丁在 verifier 修改工作区前提取；导出保留全部尝试，官
 
 ```bash
 uv run pytest -q
+npm ci && npm run test:ui
 uv run agent-harness-eval run experiments/controls.json --output artifacts/controls-new
 ```
 

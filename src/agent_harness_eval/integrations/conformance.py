@@ -60,14 +60,28 @@ def check(release_directory, experiment_directory):
         for file in (events, wire):
             if file.is_file():
                 evidence[str(file.relative_to(experiment_directory))] = digest(file)
+        for extra_name in ("agent/model-policy-report.json", "agent/policy-requests.jsonl", "agent/network-enforcement.json"):
+            extra = contained(path.parent / extra_name)
+            if extra.is_file():
+                evidence[str(extra.relative_to(experiment_directory))] = digest(extra)
     if dict(observed_tasks) != expected_tasks:
         issues.append("任务与重复次数不匹配，不允许用重复题目补足记录数")
     runnable = not issues
+    from ..policies.assurance import assess as assess_policy
+
+    policy_assessment = assess_policy(experiment_directory, manifest["experiment"])
+    agent_policy = policy_assessment["agents"].get(agent["id"], {})
+    comparable_passed = runnable and bool(policy_assessment["comparable"]) and bool(agent_policy.get("comparable"))
+    comparable_reasons = (
+        []
+        if comparable_passed
+        else sorted(set(agent_policy.get("reasons") or ["尚缺完整模型角色和网络策略覆盖验证；已记录调用不代表没有旁路调用"]))
+    )
     result = {"schema_version": 1, "release_id": release_id, "evidence": evidence,
         "evidence_root": str(experiment_directory.resolve()),
         "levels": {
             "runnable": {"passed": runnable, "reasons": sorted(set(issues))},
-            "comparable": {"passed": False, "reasons": ["尚缺完整模型角色和网络策略覆盖验证；已记录调用不代表没有旁路调用"]},
+            "comparable": {"passed": comparable_passed, "reasons": comparable_reasons},
             "diagnosable": {"passed": runnable and bool(traces) and all(traces),
                             "reasons": [] if runnable and traces and all(traces) else ["缺少模型请求、原生工具调用/结果或运行证据"]}},
         "observed_model_calls": bool(calls) and all(calls),

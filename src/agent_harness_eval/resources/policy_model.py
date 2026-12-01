@@ -56,9 +56,13 @@ def handler(upstream, policy, digest, logs):
             if not counter.reserve(policy["role"], digest):
                 self.send_error(429, "Frozen role request budget exhausted")
                 return
+            coverage_path = self.headers.get("X-Harness-Coverage-Path", "primary")
+            if coverage_path not in {"primary", "subagent", "compression", "fallback"}:
+                coverage_path = "primary"
             with counter.lock, (logs / "policy-requests.jsonl").open("a") as stream:
                 stream.write(json.dumps({"role": policy["role"], "policy_digest": digest,
-                    "protocol": protocol, "native_body": native, "body": effective}) + "\n")
+                    "protocol": protocol, "coverage_path": coverage_path,
+                    "native_body": native, "body": effective}) + "\n")
             payload = json.dumps(effective).encode()
             self.rfile = io.BytesIO(payload)
             self.headers.replace_header("Content-Length", str(len(payload)))
