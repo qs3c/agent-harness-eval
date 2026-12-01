@@ -79,6 +79,9 @@ class Store:
                 "INSERT INTO actions VALUES (?,?,?,'queued',?,?,NULL,?)",
                 (identity, candidate, kind, stamp, stamp, int(confirm_live)),
             )
+        from ..operations.commands import Commands
+
+        Commands(self.project).submit("rsi", {"action_id": identity}, key="rsi:" + identity)
         return self.action(identity)
 
     def action(self, identity):

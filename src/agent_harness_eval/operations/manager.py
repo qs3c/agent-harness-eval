@@ -66,66 +66,17 @@ class Manager:
 
     def adopt(self):
         """Idempotent compatibility inbox; legacy tables remain read projections."""
-        from ..integrations.tracking import tick
+        from .projections import adopt_legacy_queues
 
-        tick(self.root)
-        from ..rsi.cycle import tick as tick_cycles
-
-        tick_cycles(self.root)
-        with self.console.connect() as db:
-            rows = db.execute("SELECT * FROM runs WHERE status='queued' AND historical=0 ORDER BY created").fetchall()
-        for row in rows:
-            from .submission import submit_console
-
-            submit_console(self.console, row)
-        from ..rsi.store import Store
-
-        for action in Store(self.root).actions():
-            if action["status"] == "queued":
-                self.commands.submit("rsi", {"action_id": action["id"]}, key="rsi:" + action["id"])
-        from ..regrading import database
-
-        owned_outputs = {str(Path(j["payload"]["output"]).resolve())
-                         for j in self.commands.list() if j["kind"] == "experiment" and "output" in j["payload"]}
-        with database() as db:
-            grades = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created").fetchall()
-        for grade in grades:
-            output = Path(grade["output"]).resolve()
-            if output.is_relative_to(self.console.artifacts) or str(output) in owned_outputs:
-                from ..guardian.evidence import read
-
-                state = read(output / "batch-state.json", {})
-                if state and state.get("phase") not in {"completed", "failed", "interrupted"}:
-                    continue
-                self.commands.submit("grade", {"grade_id": grade["id"]}, key="grade:" + grade["id"])
+        adopt_legacy_queues(self)
 
     def project(self):
-        for job in self.commands.list():
-            if job["kind"] == "grade" and job["status"] == "cancelled":
-                from ..regrading import database
+        from .projections import project_job_states
 
-                with database() as db:
-                    db.execute("UPDATE jobs SET status='cancelled' WHERE id=? AND status IN ('queued','running')",
-                               (job["payload"]["grade_id"],))
-            if job["kind"] == "rsi" and job["status"] == "cancelled":
-                from ..rsi.store import Store
-
-                store = Store(self.root)
-                key = job["payload"]["action_id"]
-                if store.action(key)["status"] == "queued":
-                    store.finish(key, "cancelled", "Cancelled before execution")
-            if job["kind"] != "console":
-                continue
-            state, key = job["status"], job["payload"]["run_id"]
-            row = self.console.row(key)
-            if state in {"held", "paused", "pausing", "cancelled"}:
-                self.console.update(key, "paused" if state == "held" else state)
-            elif state == "queued" and row["status"] == "paused":
-                self.console.update(key, "queued")
-            elif state in {"failed", "interrupted"} and row["status"] in {"queued", "running", "pausing", "paused"}:
-                self.console.update(key, state, job["error"])
+        project_job_states(self)
 
     def execute(self, job):
+        from .projections import resolve_terminal_status
         from .worker import execute
 
         errors = []
@@ -163,20 +114,7 @@ class Manager:
                 error=redact(str(errors[0])))
             self.project()
             return
-        status = "completed"
-        if job["kind"] == "console":
-            status = self.console.row(job["payload"]["run_id"])["status"]
-        elif job["kind"] == "rsi":
-            from ..rsi.store import Store
-
-            status = Store(self.root).action(job["payload"]["action_id"])["status"]
-        elif job["kind"] == "grade":
-            from ..regrading import database
-
-            with database() as db:
-                status = db.execute("SELECT status FROM jobs WHERE id=?", (job["payload"]["grade_id"],)).fetchone()[0]
-        if status not in {"completed", "failed", "interrupted", "cancelled"}:
-            status = "interrupted"
+        status = resolve_terminal_status(self, job)
         current = self.commands.query(job["id"])
         if current["status"] == "cancelling":
             status = "cancelled"
