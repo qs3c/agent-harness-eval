@@ -1,0 +1,297 @@
+diff --git a/.harness-eval/build.py b/.harness-eval/build.py
+new file mode 100644
+--- /dev/null
++++ b/.harness-eval/build.py
+@@ -0,0 +1,43 @@
++import hashlib
++import json
++import os
++import shutil
++import tarfile
++import urllib.request
++from pathlib import Path
++
++TAG = "rust-v0.172.0"
++ASSET = "codex-x86_64-unknown-linux-musl.tar.gz"
++BINARY = "codex-x86_64-unknown-linux-musl"
++URL = f"https://github.com/openai/codex/releases/download/{TAG}/{ASSET}"
++EXPECTED_SHA256 = "a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392"
++
++root = Path.cwd()
++out = root / ".harness-eval-dist"
++out.mkdir()
++archive = Path("/tmp") / ASSET
++
++req = urllib.request.Request(URL, headers={"User-Agent": "agent-harness-eval-codex-builder/1"})
++with urllib.request.urlopen(req, timeout=600) as resp, archive.open("wb") as dst:
++    shutil.copyfileobj(resp, dst)
++
++digest = hashlib.sha256()
++with archive.open("rb") as src:
++    for chunk in iter(lambda: src.read(1024 * 1024), b""):
++        digest.update(chunk)
++actual = digest.hexdigest()
++if actual != EXPECTED_SHA256:
++    raise RuntimeError(f"Codex release archive SHA-256 mismatch: expected {EXPECTED_SHA256}, got {actual}")
++
++with tarfile.open(archive, "r:gz") as tf:
++    member = tf.getmember(BINARY)
++    if not member.isfile():
++        raise RuntimeError(f"Expected regular file {BINARY} in archive")
++    with tf.extractfile(member) as src, (out / "codex").open("wb") as dst:
++        shutil.copyfileobj(src, dst)
++
++os.chmod(out / "codex", 0o755)
++shutil.copy2(root / ".harness-eval/entry.py", out / "entry.py")
++(out / "artifact-lock.json").write_text(
++    json.dumps({"tag": TAG, "asset": ASSET, "url": URL, "sha256": actual}, indent=2)
++)
+diff --git a/.harness-eval/entry.py b/.harness-eval/entry.py
+new file mode 100644
+--- /dev/null
++++ b/.harness-eval/entry.py
+@@ -0,0 +1,244 @@
++import json
++import os
++import subprocess
++import sys
++import threading
++import urllib.error
++import urllib.request
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from pathlib import Path
++
++
++def _extract_text(content):
++    if isinstance(content, str):
++        return content
++    if isinstance(content, list):
++        parts = []
++        for block in content:
++            if isinstance(block, str):
++                parts.append(block)
++            elif isinstance(block, dict) and block.get("type") in ("input_text", "output_text", "text"):
++                parts.append(str(block.get("text", "")))
++        return "".join(parts)
++    return "" if content is None else str(content)
++
++
++def responses_to_chat_request(body, default_model):
++    messages = []
++    instructions = body.get("instructions")
++    if instructions:
++        messages.append({"role": "system", "content": str(instructions)})
++    raw_input = body.get("input", [])
++    if isinstance(raw_input, str):
++        messages.append({"role": "user", "content": raw_input})
++    elif isinstance(raw_input, list):
++        for item in raw_input:
++            if isinstance(item, str):
++                messages.append({"role": "user", "content": item})
++                continue
++            if not isinstance(item, dict):
++                continue
++            kind = item.get("type")
++            if kind == "function_call":
++                call = {
++                    "id": item.get("call_id") or item.get("id") or "call_0",
++                    "type": "function",
++                    "function": {
++                        "name": item.get("name", ""),
++                        "arguments": item.get("arguments", "{}"),
++                    },
++                }
++                if messages and messages[-1].get("role") == "assistant" and "tool_calls" in messages[-1]:
++                    messages[-1]["tool_calls"].append(call)
++                else:
++                    messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
++            elif kind == "function_call_output":
++                output = item.get("output", "")
++                if not isinstance(output, str):
++                    output = json.dumps(output, ensure_ascii=False)
++                messages.append({
++                    "role": "tool",
++                    "tool_call_id": item.get("call_id") or "",
++                    "content": output,
++                })
++            elif kind == "message" or "role" in item:
++                role = item.get("role", "user")
++                if role == "developer":
++                    role = "system"
++                messages.append({"role": role, "content": _extract_text(item.get("content"))})
++    tools = []
++    for tool in body.get("tools") or []:
++        if isinstance(tool, dict) and tool.get("type") == "function" and tool.get("name"):
++            tools.append({
++                "type": "function",
++                "function": {
++                    "name": tool["name"],
++                    "description": tool.get("description", ""),
++                    "parameters": tool.get("parameters", {"type": "object", "properties": {}}),
++                },
++            })
++    payload = {
++        "model": body.get("model") or default_model,
++        "messages": messages,
++        "stream": False,
++    }
++    if tools:
++        payload["tools"] = tools
++    if body.get("max_output_tokens") is not None:
++        payload["max_tokens"] = body["max_output_tokens"]
++    if body.get("temperature") is not None:
++        payload["temperature"] = body["temperature"]
++    if body.get("top_p") is not None:
++        payload["top_p"] = body["top_p"]
++    return payload
++
++
++def chat_to_responses_items(data, counter):
++    choice = (data.get("choices") or [{}])[0]
++    msg = choice.get("message") or {}
++    usage = data.get("usage") or {}
++    resp_usage = {
++        "input_tokens": usage.get("prompt_tokens", 0),
++        "output_tokens": usage.get("completion_tokens", 0),
++        "total_tokens": usage.get("total_tokens", 0),
++    }
++    items = []
++    text = msg.get("content")
++    if text:
++        items.append({
++            "id": f"msg_{counter}",
++            "type": "message",
++            "role": "assistant",
++            "status": "completed",
++            "content": [{"type": "output_text", "text": text}],
++        })
++    for idx, tc in enumerate(msg.get("tool_calls") or []):
++        fn = tc.get("function") or {}
++        call_id = tc.get("id") or f"call_{counter}_{idx}"
++        items.append({
++            "id": f"fc_{counter}_{idx}",
++            "type": "function_call",
++            "call_id": call_id,
++            "name": fn.get("name", ""),
++            "arguments": fn.get("arguments", "{}"),
++        })
++    return items, resp_usage
++
++
++def start_bridge(api_base, default_model):
++    chat_url = api_base.rstrip("/") + "/chat/completions"
++    lock = threading.Lock()
++    state = {"count": 0}
++
++    class BridgeHandler(BaseHTTPRequestHandler):
++        def log_message(self, *args):
++            pass
++
++        def do_POST(self):
++            length = int(self.headers.get("Content-Length", "0"))
++            body = json.loads(self.rfile.read(length) or b"{}")
++            chat_payload = responses_to_chat_request(body, default_model)
++            headers = {
++                "Content-Type": "application/json",
++                "Authorization": self.headers.get("Authorization", "Bearer relay-only"),
++            }
++            req = urllib.request.Request(chat_url, data=json.dumps(chat_payload).encode("utf-8"), headers=headers, method="POST")
++            try:
++                with urllib.request.urlopen(req, timeout=600) as resp:
++                    data = json.loads(resp.read().decode("utf-8"))
++            except urllib.error.HTTPError as err:
++                raw = err.read()
++                self.send_response(err.code)
++                self.send_header("Content-Type", err.headers.get("Content-Type", "application/json"))
++                self.end_headers()
++                self.wfile.write(raw)
++                return
++            except Exception as err:
++                self.send_response(502)
++                self.send_header("Content-Type", "application/json")
++                self.end_headers()
++                self.wfile.write(json.dumps({"error": {"message": str(err)}}).encode("utf-8"))
++                return
++
++            with lock:
++                state["count"] += 1
++                counter = state["count"]
++            resp_id = f"resp_{counter}"
++            items, resp_usage = chat_to_responses_items(data, counter)
++            if body.get("stream", True):
++                self.send_response(200)
++                self.send_header("Content-Type", "text/event-stream")
++                self.end_headers()
++                def send(event_type, payload):
++                    self.wfile.write(f"event: {event_type}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))
++                    self.wfile.flush()
++                send("response.created", {"type": "response.created", "response": {"id": resp_id, "status": "in_progress"}})
++                for out_idx, item in enumerate(items):
++                    if item["type"] == "message":
++                        send("response.output_item.added", {"type": "response.output_item.added", "output_index": out_idx, "item": {"id": item["id"], "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
++                        send("response.output_text.delta", {"type": "response.output_text.delta", "item_id": item["id"], "output_index": out_idx, "content_index": 0, "delta": item["content"][0]["text"]})
++                        send("response.output_item.done", {"type": "response.output_item.done", "output_index": out_idx, "item": item})
++                    elif item["type"] == "function_call":
++                        send("response.output_item.added", {"type": "response.output_item.added", "output_index": out_idx, "item": {**item, "arguments": ""}})
++                        send("response.function_call_arguments.delta", {"type": "response.function_call_arguments.delta", "item_id": item["id"], "output_index": out_idx, "delta": item["arguments"]})
++                        send("response.output_item.done", {"type": "response.output_item.done", "output_index": out_idx, "item": item})
++                send("response.completed", {"type": "response.completed", "response": {"id": resp_id, "status": "completed", "output": items, "usage": resp_usage}})
++            else:
++                response = {"id": resp_id, "object": "response", "status": "completed", "model": data.get("model", chat_payload["model"]), "output": items, "usage": resp_usage}
++                self.send_response(200)
++                self.send_header("Content-Type", "application/json")
++                self.end_headers()
++                self.wfile.write(json.dumps(response, ensure_ascii=False).encode("utf-8"))
++
++    server = ThreadingHTTPServer(("127.0.0.1", 0), BridgeHandler)
++    thread = threading.Thread(target=server.serve_forever, daemon=True)
++    thread.start()
++    return server
++
++
++def main():
++    request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
++    model = request["model"]
++    home = Path(os.environ.get("CODEX_HOME") or Path(os.environ["HOME"]) / "codex")
++    home.mkdir(parents=True, exist_ok=True)
++    output = Path(request["output_dir"])
++    bridge = start_bridge(model["api_base"], model["id"])
++    port = bridge.server_address[1]
++    config_toml = (
++        f'model = {json.dumps(model["id"])}\n'
++        'model_provider = "eval"\n'
++        'approval_policy = "never"\n'
++        'sandbox_mode = "danger-full-access"\n\n'
++        '[model_providers.eval]\n'
++        'name = "Evaluation relay"\n'
++        f'base_url = "http://127.0.0.1:{port}/v1"\n'
++        'env_key = "OPENAI_API_KEY"\n'
++        'wire_api = "responses"\n'
++    )
++    (home / "config.toml").write_text(config_toml, encoding="utf-8")
++    (output / "effective-config.json").write_text(json.dumps({
++        "model": model["id"], "model_provider": "eval", "wire_api": "responses",
++        "upstream_api_base": model["api_base"], "approval_policy": "never", "sandbox_mode": "danger-full-access",
++    }, indent=2), encoding="utf-8")
++    codex_bin = str(Path(__file__).resolve().with_name("codex"))
++    argv = [
++        codex_bin, "exec", "--json", "--dangerously-bypass-approvals-and-sandbox",
++        "--skip-git-repo-check", "--color", "never", "-m", model["id"],
++        "-C", request["workspace"], request["instruction"],
++    ]
++    try:
++        with (output / "codex-stream.jsonl").open("w", encoding="utf-8") as stream:
++            result = subprocess.run(argv, cwd=request["workspace"], stdin=subprocess.DEVNULL, stdout=stream)
++    finally:
++        bridge.shutdown()
++        bridge.server_close()
++    (output / "agent-result.json").write_text(json.dumps({
++        "schema_version": 1,
++        "status": "completed" if result.returncode == 0 else "failed",
++        "native_exit_code": result.returncode,
++    }), encoding="utf-8")
++    sys.exit(result.returncode)
++
++
++if __name__ == "__main__":
++    main()

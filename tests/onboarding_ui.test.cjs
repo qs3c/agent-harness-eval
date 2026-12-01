@@ -164,3 +164,54 @@ test('setup hides controls and dated legacy templates by default and reveals the
   toggle.checked=true; toggle.dispatchEvent(new window.Event('change',{bubbles:true}));
   assert.deepEqual([...select.options].map(o=>o.value),['controls','swe-four-agent-new-30-20261017','terminal-bench-four-agent-cpu30']);
 });
+
+test('integrations page separates comparison baselines from platform executors and renders Codex metadata', async t => {
+  const {doc,run,replies,requests}=setup(t);
+  replies['/api/integrations/executors']=executorReply();
+  replies['/api/integrations']={
+    releases:[{release_id:'a'.repeat(64), release:{agent_id:'codex'}}],
+    builtins:[
+      {
+        id:'codex', display_name:'Codex', summary:'OpenAI 官方开源终端编码 Agent',
+        roles:['baseline'], platform_executor_supported:false, model_protocol:'openai-chat',
+        source:{repository:'https://github.com/openai/codex.git', ref:'rust-v0.172.0', commit:'3d86e43b075adeba2193ec5c22ac92f55afd82e6'},
+        build_image:'python@sha256:7dff173021016c8829ae58d5ce112ffc388073ebe67f351aeb6ba2909e35f847',
+        artifact_origin:'registry-package', availability:'runnable',
+        conformance:{runnable:true, diagnosable:true, comparable:false},
+        estimates:{disk_mb:350, build_minutes:'1-3', note:'参考预估'},
+        reason:null, releases:[{release_id:'a'.repeat(64), checks:[], invalid_checks:[]}], limitations:['Linux amd64']
+      },
+      {
+        id:'hermes', display_name:'Hermes', summary:'NousResearch Hermes Agent',
+        roles:['baseline','platform_executor'], platform_executor_supported:true, model_protocol:'openai-chat',
+        source:{repository:'https://github.com/NousResearch/hermes-agent.git', ref:'main', commit:'9b904dcc22c23fe8b82834339bbdd96495072e59'},
+        build_image:'python@sha256:7dff173021016c8829ae58d5ce112ffc388073ebe67f351aeb6ba2909e35f847',
+        artifact_origin:'source', availability:'unavailable',
+        conformance:{runnable:false, diagnosable:false, comparable:false},
+        estimates:{disk_mb:700, build_minutes:'4-10', note:'参考预估'},
+        reason:'尚未安装当前配方的 Release', releases:[], limitations:[]
+      }
+    ]
+  };
+  await run('renderIntegrations(0)');
+  const baselinePanel=doc.querySelector('.baseline-catalog-panel');
+  const executorPanel=doc.querySelector('.executor-catalog-panel');
+  assert.ok(baselinePanel, 'expected separated baseline catalog panel');
+  assert.ok(executorPanel, 'expected separated platform executor panel');
+  const codexCard=baselinePanel.querySelector('[data-baseline-id="codex"]');
+  assert.ok(codexCard, 'expected Codex card in comparison baselines');
+  assert.match(codexCard.textContent, /rust-v0\.172\.0/);
+  assert.match(codexCard.textContent, /3d86e43b075a/);
+  assert.match(codexCard.textContent, /350 MiB/);
+  assert.match(codexCard.textContent, /1-3 分钟/);
+  assert.match(codexCard.textContent, /Runnable/);
+  assert.match(codexCard.textContent, /Diagnosable/);
+  assert.ok(!executorPanel.querySelector('[data-executor-id="codex"]'), 'Codex should not be listed as a platform executor');
+  assert.ok(executorPanel.querySelector('[data-executor-id="hermes"]'), 'Hermes should be listed in platform executors');
+  const installBtn=[...codexCard.querySelectorAll('button')].find(b=>/安装固定版本/.test(b.textContent));
+  installBtn.click();
+  await new Promise(resolve=>setImmediate(resolve));
+  const buildReq=requests.find(([url])=>url==='/api/integrations/build');
+  assert.deepEqual(JSON.parse(buildReq[1].body), {builtin:'codex'});
+});
+

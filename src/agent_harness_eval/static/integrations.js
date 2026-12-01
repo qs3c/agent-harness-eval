@@ -137,6 +137,94 @@ function onboardingPanel(config, token) {
   panel.append(rsiField("Agent 源码链接（GitHub / Gitee / GitLab）或本机 Git 绝对路径", url), rsiField("分支 / ref", ref), preflightBtn, preflightResult, rsiField("接入方式", mode), automatic.box, manual, message);
   refresh(); return panel;
 }
+function renderBaselineCatalogPanel(catalog, token) {
+  const panel = rsiPanel(
+    "内置开源对比基线",
+    "用于在「创建对比」页与你的 Agent 同台评测（Hermes、OpenCode、DSH、Codex）。与平台执行器角色分离；首次安装需先在本机准备对应的固定 Docker 镜像，失败只影响该版本。"
+  );
+  panel.classList.add("baseline-catalog-panel");
+  const grid = el("div", undefined, "baseline-card-grid");
+  const availLabels = {runnable: "运行检查通过", unchecked: "已构建 · 待运行检查", unavailable: "未安装"};
+  for (const item of catalog.builtins || []) {
+    const card = el("div", undefined, "baseline-card");
+    card.dataset.baselineId = item.id;
+    const head = el("div", undefined, "baseline-card-head");
+    const title = el("h3", `${item.display_name || item.id} (${item.id})`);
+    const badges = el("div", undefined, "catalog-badges");
+    badges.append(el("span", availLabels[item.availability] || item.availability, "catalog-chip status-" + item.availability));
+    badges.append(el("span", "对比基线", "catalog-chip role-baseline"));
+    if (item.platform_executor_supported) {
+      badges.append(el("span", "底层可复用为平台执行器", "catalog-chip role-executor"));
+    }
+    if (item.conformance?.runnable) badges.append(el("span", "Runnable", "catalog-chip level-pass"));
+    if (item.conformance?.diagnosable) badges.append(el("span", "Diagnosable", "catalog-chip level-pass"));
+    if (item.conformance?.comparable) badges.append(el("span", "Comparable", "catalog-chip level-pass"));
+    head.append(title, badges);
+    card.append(head);
+    if (item.summary) card.append(el("p", item.summary));
+    card.append(el("p", item.reason || "可用于控制实验和同台对比", "muted"));
+    const meta = el("div", undefined, "baseline-meta");
+    const refText = item.source?.ref ? `${item.source.ref} · ` : "";
+    const commit = item.source?.commit || "";
+    const lockLine = el("p", `版本锁定：${refText}${commit.slice(0, 12)} · 产物来源：${item.artifact_origin} · 协议：${item.model_protocol || "openai-chat"}`);
+    if (commit) lockLine.title = commit;
+    meta.append(lockLine);
+    if (item.releases?.length) {
+      meta.append(el("p", `已安装 Release：${item.releases.map(r => r.release_id.slice(0, 12)).join("、")}`, "muted"));
+    }
+    meta.append(el("code", "docker pull " + item.build_image));
+    card.append(meta);
+    const est = item.estimates;
+    const estText = est
+      ? `磁盘/耗时预估：约 ${est.disk_mb} MiB · 首次构建约 ${est.build_minutes} 分钟（${est.note || "参考预估"}）`
+      : "磁盘/耗时预估：未知（取决于源码与依赖规模）";
+    card.append(el("p", estText, "baseline-estimates"));
+    if (item.limitations?.length) {
+      card.append(el("p", item.limitations.join("；"), "muted"));
+    }
+    card.append(rsiButton(item.releases?.length ? "重新安装固定版本" : "安装固定版本", async () => {
+      try { await api("/api/integrations/build", {method: "POST", body: JSON.stringify({builtin: item.id})}); await renderIntegrations(token); }
+      catch (e) { notice(e.message); }
+    }));
+    grid.append(card);
+  }
+  panel.append(grid);
+  return panel;
+}
+
+function renderPlatformExecutorPanel(executors, token) {
+  const panel = rsiPanel(
+    "平台执行器（一键接入与 RSI 诊断）",
+    "用于平台代劳分析源码、生成接入配方及执行 RSI 诊断修复。与上方「对比基线」心智分离：底层复用对应内置基线的固定版本 Release，并依赖通用平台运行环境。"
+  );
+  panel.classList.add("executor-catalog-panel");
+  panel.append(runtimePrepareBox(executors, token));
+  const grid = el("div", undefined, "executor-card-grid");
+  for (const item of executors.options || []) {
+    const card = el("div", undefined, "executor-card");
+    card.dataset.executorId = item.id;
+    const head = el("div", undefined, "baseline-card-head");
+    const badges = el("div", undefined, "catalog-badges");
+    badges.append(
+      el("span", item.ready ? "已就绪" : item.installed ? "待准备平台容器" : "未安装", "catalog-chip " + (item.ready ? "status-runnable" : item.installed ? "status-unchecked" : "status-unavailable")),
+      el("span", "平台执行器", "catalog-chip role-executor")
+    );
+    head.append(el("h3", `${item.name} (${item.id})`), badges);
+    card.append(head);
+    card.append(el("p", `模型协议：${item.protocol || "openai-chat"}${item.release_id ? " · 复用 Release：" + item.release_id.slice(0, 12) : ""}`, "muted"));
+    card.append(el("p", item.reason || ""));
+    if (!item.installed) {
+      card.append(rsiButton(`安装 ${item.name} 固定版本`, async () => {
+        try { await api("/api/integrations/build", {method: "POST", body: JSON.stringify({builtin: item.id})}); await renderIntegrations(token); }
+        catch (e) { notice(e.message); }
+      }));
+    }
+    grid.append(card);
+  }
+  panel.append(grid);
+  return panel;
+}
+
 async function renderIntegrations(token) {
   const [catalog, jobs, history, tracking, cycles, executors] = await Promise.all([api("/api/integrations"), api("/api/operations"), api("/api/runs"), api("/api/sources"), api("/api/rsi/cycles"), api("/api/integrations/executors")]);
   if (epoch !== token) return;
@@ -169,17 +257,8 @@ async function renderIntegrations(token) {
     }));
     sources.append(row);
   }
-  const builtins = rsiPanel("内置 Agent", "安装会下载固定源码及构建依赖；下载大小未知。首次安装需先在本机准备下面的固定 Docker 镜像。失败只影响该版本。");
-  for (const item of catalog.builtins) {
-    const box = el("div", undefined, "rsi-section-head");
-    box.append(el("h3", item.id + " · " + ({runnable: "运行检查通过", unchecked: "待运行检查", unavailable: "未安装"}[item.availability])),
-      el("p", item.reason || "可用于控制实验和描述性对比"), el("code", "docker pull " + item.build_image),
-      el("p", `源码 ${item.source.commit} · 产物 ${item.artifact_origin}`), el("p", item.limitations.join("；")));
-    box.append(rsiButton("安装固定版本", async () => {
-      try { await api("/api/integrations/build", {method: "POST", body: JSON.stringify({builtin: item.id})}); await renderIntegrations(token); }
-      catch (e) { notice(e.message); }
-    })); builtins.append(box);
-  }
+  const builtins = renderBaselineCatalogPanel(catalog, token);
+  const platformExecutors = renderPlatformExecutorPanel(executors, token);
   const own = rsiPanel("导入自己的 Agent", "提供本机干净源码目录与标准配方路径。配方定义构建、模型协议和 CLI / Python 入口；操作经本机 Manager 排队执行。");
   const source = localInput("源码目录"), recipe = localInput("配方路径");
   own.append(rsiField("源码目录", source), rsiField("配方路径", recipe), rsiButton("构建自己的版本", async () => {
@@ -226,7 +305,7 @@ async function renderIntegrations(token) {
   startLoop.disabled = !tracked.value;
   if (!tracked.value) loop.append(el("p", "先添加来源并完成版本准入，再启动更新复评。"));
   const advanced = el("details"), summary = el("summary", "高级：直接构建本机源码"); advanced.append(summary, own);
-  view.append(onboarding, queue, sources, releases, builtins, advanced, loop);
+  view.append(onboarding, queue, sources, releases, builtins, platformExecutors, advanced, loop);
 }
 
 function isHiddenTemplate(template) {
@@ -248,9 +327,13 @@ async function renderLocalSetup(token) {
   if (epoch !== token) return;
   view.replaceChildren(localHeader("选题库与基线，用同一模型公平对比。", "选择已构建 Agent 与正式 Benchmark 题库，预检冻结条件后启动。接入链路自检（controls）已收归 Agent 接入准入流程。"));
   const panel = rsiPanel("实验条件", "所有被测 Agent 共享本次模型配置。真实执行需要服务开启 --allow-live，并在预检后确认费用。"), form = el("form"), selected = [];
+  const builtinById = new Map((catalog.builtins || []).map(b => [b.id, b]));
   for (const item of catalog.releases) {
     const box = localInput("选择 " + item.release.agent_id, "", "checkbox");
-    selected.push([box, item.release_id]); form.append(rsiField(`${item.release.agent_id} · ${item.release_id.slice(0, 12)}`, box));
+    const builtin = builtinById.get(item.release.agent_id);
+    const roleTag = builtin ? "[内置基线] " : "[自定义 Agent] ";
+    const name = builtin?.display_name ? `${builtin.display_name} (${item.release.agent_id})` : item.release.agent_id;
+    selected.push([box, item.release_id]); form.append(rsiField(`${roleTag}${name} · ${item.release_id.slice(0, 12)}`, box));
   }
   if (!selected.length) form.append(link("先接入或安装 Agent →", "#integrations", "button"));
   const allTemplates = templates.templates || [];

@@ -12,7 +12,7 @@ from test_release_build import repository, fake_build
 
 
 def test_builtin_recipes_pin_sources_runtime_and_keep_patches_present():
-    assert {path.stem for path in catalog.RECIPES.glob("*.yaml")} == {"hermes", "opencode", "dsh"}
+    assert {path.stem for path in catalog.RECIPES.glob("*.yaml")} == {"hermes", "opencode", "dsh", "codex"}
     for path in catalog.RECIPES.glob("*.yaml"):
         recipe = load(path)
         assert len(recipe.source.commit) == 40
@@ -20,6 +20,30 @@ def test_builtin_recipes_pin_sources_runtime_and_keep_patches_present():
         assert all((path.parent / patch).is_file() for patch in recipe.patches)
     with pytest.raises(ValueError, match="Unknown builtin"):
         catalog.recipe_path("../hermes")
+
+
+def test_codex_recipe_pins_release_and_catalog_separates_baseline_and_executor_roles(tmp_path):
+    recipe = load(catalog.recipe_path("codex"))
+    assert recipe.id == "codex"
+    assert recipe.profile == "cli-exec-responses-bridge"
+    assert recipe.build.artifact_origin == "registry-package"
+    assert recipe.model_protocol == "openai-chat"
+    assert recipe.source.repository == "https://github.com/openai/codex.git"
+    assert recipe.source.ref == "rust-v0.172.0"
+    assert len(recipe.source.commit) == 40
+
+    entries = {row["id"]: row for row in catalog.list_builtins(tmp_path / "platform")}
+    assert set(entries) == {"codex", "dsh", "hermes", "opencode"}
+    codex = entries["codex"]
+    assert codex["display_name"] == "Codex"
+    assert codex["roles"] == ["baseline"]
+    assert codex["platform_executor_supported"] is False
+    assert codex["conformance"] == {"runnable": False, "diagnosable": False, "comparable": False}
+    assert codex["estimates"]["disk_mb"] > 0
+    assert codex["estimates"]["build_minutes"]
+    for executor_id in ("dsh", "hermes", "opencode"):
+        assert entries[executor_id]["roles"] == ["baseline", "platform_executor"]
+        assert entries[executor_id]["platform_executor_supported"] is True
 
 
 def test_dsh_keeps_existing_published_standard_transport_and_dependency_lock():

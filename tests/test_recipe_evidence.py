@@ -33,3 +33,35 @@ def test_opencode_completed_tool_part_has_both_call_and_result_without_fabricate
     assert events[0]["source"] == events[1]["source"]
     assert events[1]["data"]["output"] == "created"
     assert all("time" not in event for event in events)
+
+
+def test_codex_native_events_normalize_tools_and_final_response_without_fabricated_timing(tmp_path):
+    raw = "\n".join(json.dumps(event) for event in [
+        {"type": "thread.started", "thread_id": "t-1"},
+        {"type": "turn.started"},
+        {"type": "item.started", "item": {"id": "item_1", "type": "command_execution",
+                                          "command": "/bin/bash -lc \"printf 'ready\\\\n' > result.txt\"",
+                                          "aggregated_output": "", "exit_code": None, "status": "in_progress"}},
+        {"type": "item.completed", "item": {"id": "item_1", "type": "command_execution",
+                                            "command": "/bin/bash -lc \"printf 'ready\\\\n' > result.txt\"",
+                                            "aggregated_output": "", "exit_code": 0, "status": "completed"}},
+        {"type": "item.completed", "item": {"id": "item_2", "type": "agent_message", "text": "Created result.txt."}},
+        {"type": "turn.completed", "usage": {"input_tokens": 200, "output_tokens": 40}},
+    ])
+    source = tmp_path / "codex-stream.jsonl"
+    source.write_text(raw)
+    recipe = SimpleNamespace(id="codex", profile="cli-exec-responses-bridge")
+    normalize(tmp_path, recipe)
+    events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert [event["type"] for event in events] == [
+        "thread.started", "turn.started", "tool_call", "tool_result", "assistant_message", "run_end"
+    ]
+    assert events[2]["source"] == {"file": "codex-stream.jsonl", "line": 3, "kind": "native-cli"}
+    assert events[3]["source"] == {"file": "codex-stream.jsonl", "line": 4, "kind": "native-cli"}
+    assert events[3]["data"]["exit_code"] == 0
+    assert events[-1]["data"]["final_response"] == "Created result.txt."
+    assert all("time" not in event for event in events)
+    assert source.read_text() == raw
+    normalize(tmp_path, recipe)
+    assert len((tmp_path / "events.jsonl").read_text().splitlines()) == 6
+
