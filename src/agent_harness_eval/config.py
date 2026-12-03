@@ -199,9 +199,23 @@ def canonical_configuration(value):
     return normalize(value)
 
 
-def load(path: Path, *, validate_agent_artifacts=True) -> Experiment:
+def _resolve_task_path(config_path: Path, task_ref: Path, data_dir: Path | None) -> Path:
+    resolved = (config_path.parent / task_ref).resolve()
+    if (resolved / "task.toml").is_file() or data_dir is None or task_ref.is_absolute():
+        return resolved
+    parts = list(task_ref.parts)
+    while parts and parts[0] in (".", ".."):
+        parts.pop(0)
+    if parts and parts[0] == "datasets":
+        candidate = (Path(data_dir).resolve() / Path(*parts)).resolve()
+        if (candidate / "task.toml").is_file():
+            return candidate
+    return resolved
+
+
+def load(path: Path, *, validate_agent_artifacts=True, data_dir: Path | None = None) -> Experiment:
     exp = Experiment.model_validate_json(path.read_text())
-    exp.benchmark.tasks = [(path.parent / t).resolve() for t in exp.benchmark.tasks]
+    exp.benchmark.tasks = [_resolve_task_path(path, t, data_dir) for t in exp.benchmark.tasks]
     from .benchmarks.registry import resolve
 
     resolve(exp.benchmark, batch=exp.batch).validate(exp.benchmark)

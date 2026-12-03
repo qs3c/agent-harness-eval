@@ -12,10 +12,13 @@ from pathlib import Path
 
 
 def register(sub):
+    from .paths import default_data_dir
+
     parser = sub.add_parser("doctor", help="只读检查本地执行环境（不调用模型）")
     parser.add_argument("--agent", action="append", choices=["controls", "dsh", "opencode", "hermes"])
     parser.add_argument("--benchmark", choices=["controls", "swe"], default="controls")
-    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--data-dir", "--root", dest="root", type=Path, default=None,
+                        help="要检查的用户数据目录（默认使用系统用户数据目录或 AHE_DATA_DIR）")
     parser.add_argument("--min-free-gib", type=int, default=20)
     parser.add_argument("--port", type=int, help="可选：检查本机监听端口")
     parser.add_argument("--live", action="store_true", help="仅检查凭据是否存在，不发请求")
@@ -136,8 +139,11 @@ def inspect(root, agents=(), benchmark="controls", min_free_gib=20, port=None,
 
 
 def execute(args):
+    from .paths import default_data_dir
+
+    root = args.root if args.root is not None else (default_data_dir() or Path.cwd())
     try:
-        result = inspect(args.root, args.agent, args.benchmark, args.min_free_gib,
+        result = inspect(root, args.agent, args.benchmark, args.min_free_gib,
                          args.port, args.live, args.api_key_env)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None

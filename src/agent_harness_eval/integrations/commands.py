@@ -104,9 +104,11 @@ def perform(root, job_id):
 
 
 def register(sub):
+    from ..paths import add_data_dir_args
+
     p = sub.add_parser("cycle", help="有界源码/PR 合并复评闭环")
     p.add_argument("action", choices=["create", "list", "refresh", "stop"])
-    p.add_argument("--root", type=Path, default=Path.cwd())
+    add_data_dir_args(p)
     p.add_argument("--source-id")
     p.add_argument("--candidate")
     p.add_argument("--evaluation", type=Path)
@@ -121,7 +123,7 @@ def register(sub):
     p = sub.add_parser("source", help="跟踪仓库、观察版本并执行准入")
     p.add_argument("action", choices=["add", "list", "refresh", "revisions", "repair", "assist", "pause", "resume"])
     p.add_argument("--confirm-paid", action="store_true")
-    p.add_argument("--root", type=Path, default=Path.cwd())
+    add_data_dir_args(p)
     p.add_argument("--repository")
     p.add_argument("--executor", choices=["opencode", "dsh", "hermes"])
     p.add_argument("--model-id")
@@ -130,7 +132,7 @@ def register(sub):
     p.add_argument("--source-id")
     p = sub.add_parser("integration", help="标准 Agent 配方检查、隔离构建与版本目录")
     p.add_argument("action", choices=["validate", "build", "list", "agent", "check", "builtins", "disable", "enable"])
-    p.add_argument("--root", type=Path, default=Path.cwd())
+    add_data_dir_args(p)
     p.add_argument("--recipe", type=Path)
     p.add_argument("--builtin", help="内置 Agent 配方 ID；未指定源码时由 Manager 拉取固定版本")
     p.add_argument("--source", type=Path)
@@ -154,6 +156,10 @@ def dispatch(args):
     from .store import Releases
     from .schema import load
     from ..operations.commands import Commands
+    from ..paths import resolve_data_dir
+
+    if args.command in {"cycle", "source", "integration"}:
+        args.root = resolve_data_dir(args.root, allow_in_repo=getattr(args, "allow_in_repo_data", False))
 
     if args.command in {"cycle", "cycle-work"}:
         from ..rsi import cycle

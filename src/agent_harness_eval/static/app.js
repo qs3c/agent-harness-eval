@@ -912,7 +912,7 @@ async function route() {
   }
   if (typeof updateGuideReturn === "function") updateGuideReturn(page);
   $("#breadcrumb").textContent =
-    page === "home" ? "工作台首页" : page === "welcome" ? "使用引导" : page === "setup" ? "创建对比" : page === "integrations" ? "Agent 接入" : page === "models" ? "模型设置" : ["rsi", "rsi-case"].includes(page) ? "RSI 改进" : page === "create"
+    page === "home" ? "工作台首页" : page === "welcome" ? "使用引导" : page === "setup" ? "创建对比" : page === "integrations" ? "Agent 接入" : page === "models" ? "模型设置" : page === "storage" ? "存储设置" : ["rsi", "rsi-case"].includes(page) ? "RSI 改进" : page === "create"
       ? "创建实验"
       : ["compare", "batch-compare", "trace-compare"].includes(page)
         ? "结果对比"
@@ -937,6 +937,7 @@ async function route() {
     else if (page === "integrations") await renderIntegrations(token);
     else if (page === "create") await renderCreate(token);
     else if (page === "models") await renderModels(token);
+    else if (page === "storage") await renderStorage(token);
     else if (page === "rsi") await renderRsi(token, id);
     else if (page === "rsi-case") await renderRsiCase(token, id);
     else if (page === "compare") await renderExperimentCompare(token, id);

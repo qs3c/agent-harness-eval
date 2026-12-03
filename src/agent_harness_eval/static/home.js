@@ -10,6 +10,7 @@ const landingSources = [
   ["catalog", "/api/integrations", "Agent 版本"],
   ["pool", "/api/models", "模型配置"],
   ["rsi", "/api/rsi", "改进档案"],
+  ["storage", "/api/settings/storage", "存储设置"],
 ];
 
 async function loadLandingData() {
@@ -49,7 +50,7 @@ function updateGuideReturn(page) {
   if (page === "home") guideInProgress = false;
   const banner = $("#guide-return");
   if (!banner) return;
-  banner.hidden = !guideInProgress || !["integrations", "models", "setup", "run", "create"].includes(page);
+  banner.hidden = !guideInProgress || !["integrations", "models", "storage", "setup", "run", "create"].includes(page);
   banner.replaceChildren(el("span", "首次使用 · 完成当前操作后，可返回引导查看下一步。"), link("返回使用引导 →", "#welcome"));
 }
 
@@ -89,14 +90,36 @@ function modelPreparationState(models, { optional = false } = {}) {
   return { done: false, state: optional ? "模拟评测可跳过" : "待配置" };
 }
 
+function storagePreparationState(storage) {
+  if (!storage) return { done: false, state: "状态未知" };
+  const disk = storage.configured_disk || storage.active_disk;
+  const freeNote = disk ? ` · 剩余 ${disk.free_gib} GiB` : "";
+  if (storage.storage_configured) {
+    if (disk?.low_space) return { done: false, state: `磁盘空间偏低${freeNote}` };
+    return { done: true, state: `已配置${freeNote}` };
+  }
+  return { done: false, state: `待确认保存路径${freeNote}` };
+}
+
 function preparation(data, mode = welcomePath) {
   const releases = data.catalog?.releases;
   const models = data.pool?.models;
   const records = data.runs?.runs;
   const runtime = data.executors?.runtime;
+  const storageState = storagePreparationState(data.storage);
+  const storageStep = {
+    title: "确认数据存储位置",
+    detail: "测评数据集、实验产物与日志体积较大，请确认将其保存在容量充足的数据盘（独立于平台源码仓库，避免占满系统盘）。",
+    href: "#storage",
+    action: storageState.done ? "查看存储设置" : "设置存储位置",
+    done: storageState.done,
+    state: storageState.state,
+    optional: false,
+  };
   if (mode === "manual") {
     const modelState = modelPreparationState(models, { optional: true });
     return [
+      storageStep,
       { title: "准备 Agent（自行接入）", detail: "在 Agent 接入页生成接入说明，使用你自己的 Codex / Claude Code 等工具完成适配后提交配方，由平台构建并自动做链路自检。", href: "#integrations", action: "生成接入说明", done: !!releases?.length,
         state: !releases ? "状态未知" : releases.length ? `${releases.length} 个已构建版本` : "待接入", optional: false },
       { title: "配置评测模型", detail: "添加模型与凭据并验证连通性，用于真实能力对比。想先熟悉流程，可以跳过这步，使用模拟模型。", href: "#models", action: "配置模型", done: modelState.done,
@@ -110,6 +133,7 @@ function preparation(data, mode = welcomePath) {
   const runtimeActive = runtime?.active_job;
   const runtimeState = !runtime ? "状态未知" : runtimeReady ? "平台容器已就绪" : runtimeActive ? "正在准备中" : "待准备";
   return [
+    storageStep,
     { title: "配置平台模型与连通性探测", detail: "先添加 API Key 并在模型设置页点击「测试连通性」，确保一键接入与后续评测的模型通道可用。", href: "#models", action: "配置并探测模型", done: modelState.done,
       state: modelState.state, optional: false },
     { title: "准备平台运行环境", detail: "一键构建通用平台容器（无需回终端运行脚本），为平台执行器提供隔离运行环境。", href: "#integrations", action: "准备运行环境", done: runtimeReady,

@@ -82,13 +82,12 @@ def legacy_key(root):
         return path.read_text().strip()
     if os.environ.get("DEEPSEEK_API_KEY"):
         return os.environ["DEEPSEEK_API_KEY"]
-    for directory in [root, root.parent / "agent-harness-eval"]:
-        env = directory / ".env"
-        if env.is_file() and not env.is_symlink():
-            for line in env.read_text().splitlines():
-                name, _, value = line.removeprefix("export ").partition("=")
-                if name.strip() == "DEEPSEEK_API_KEY":
-                    return value.strip().strip("\"'")
+    env = root / ".env"
+    if env.is_file() and not env.is_symlink():
+        for line in env.read_text().splitlines():
+            name, _, value = line.removeprefix("export ").partition("=")
+            if name.strip() == "DEEPSEEK_API_KEY":
+                return value.strip().strip("\"'")
     return ""
 
 

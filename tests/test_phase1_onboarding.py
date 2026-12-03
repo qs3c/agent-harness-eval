@@ -262,14 +262,29 @@ def test_template_classification_hides_controls_and_dated_legacy(tmp_path):
     assert classify_template("terminal-bench-four-agent-cpu30", "terminal-bench")["tier"] == "benchmark"
     assert classify_template("terminal-bench-four-agent-cpu30", "terminal-bench")["hidden_by_default"] is False
 
-    # Verify against real repo experiments directory
-    repo_root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
-    from pathlib import Path
+    # Verify dual-source template listing in an isolated data directory (builtin + user overrides)
+    user_exp = tmp_path / "experiments"
+    user_exp.mkdir()
+    sample = {
+        "name": "legacy-dated",
+        "agents": [{"id": "nop", "implementation": "nop", "version": "harbor-0.24.0"}],
+        "benchmark": {"id": "web-smoke", "tasks": ["../tasks/placeholder"]},
+    }
+    (user_exp / "four-agent-live-smoke-20261017.json").write_text(json.dumps(sample))
+    bench_sample = {
+        **sample,
+        "name": "tb-custom",
+        "benchmark": {"id": "terminal-bench", "tasks": ["../tasks/placeholder"]},
+    }
+    (user_exp / "terminal-bench-custom.json").write_text(json.dumps(bench_sample))
 
-    rows = {row["id"]: row for row in list_templates(Console(Path(repo_root)))}
+    rows = {row["id"]: row for row in list_templates(Console(tmp_path))}
+    assert rows["controls"]["origin"] == "builtin"
     assert rows["controls"]["tier"] == "self_check"
     assert rows["controls"]["hidden_by_default"] is True
+    assert rows["four-agent-live-smoke-20261017"]["origin"] == "user"
     assert rows["four-agent-live-smoke-20261017"]["tier"] == "legacy"
     assert rows["four-agent-live-smoke-20261017"]["hidden_by_default"] is True
-    assert rows["terminal-bench-four-agent-cpu30"]["tier"] == "benchmark"
-    assert rows["terminal-bench-four-agent-cpu30"]["hidden_by_default"] is False
+    assert rows["terminal-bench-custom"]["origin"] == "user"
+    assert rows["terminal-bench-custom"]["tier"] == "benchmark"
+    assert rows["terminal-bench-custom"]["hidden_by_default"] is False

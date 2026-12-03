@@ -39,8 +39,8 @@
   "benchmark": {
     "id": "terminal-bench",
     "tasks": [
-      "/home/xavier/Desktop/github/agent-harness-eval/datasets/terminal-bench-2.0-smoke/fix-git",
-      "/home/xavier/Desktop/github/agent-harness-eval/datasets/terminal-bench-2.0-smoke/openssl-selfsigned-cert"
+      "../datasets/terminal-bench-2.0-smoke/fix-git",
+      "../datasets/terminal-bench-2.0-smoke/openssl-selfsigned-cert"
     ],
     "requires": [
       "shell",

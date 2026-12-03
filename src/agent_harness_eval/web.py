@@ -234,6 +234,46 @@ def create_app(root: Path, allow_live=False, recover=False, *, bind_host="127.0.
     def compare(left: str, right: str):
         return console.compare(left, right)
 
+    @app.get("/api/settings/storage")
+    def get_storage_settings():
+        from .paths import storage_status
+
+        return storage_status(console.root)
+
+    @app.put("/api/settings/storage")
+    def update_storage_settings(data: dict):
+        from .paths import save_user_config, storage_status
+
+        allowed = {"data_dir", "cache_dir"}
+        if not isinstance(data, dict) or set(data) - allowed:
+            raise ValueError("存储设置仅接受 data_dir 和 cache_dir 字段")
+        raw_data = data.get("data_dir")
+        raw_cache = data.get("cache_dir")
+        if raw_data is not None:
+            if not isinstance(raw_data, str) or not raw_data.strip():
+                raise ValueError("请填写有效的数据目录绝对路径")
+            if not Path(raw_data.strip()).expanduser().is_absolute():
+                raise ValueError("数据目录请填写绝对路径（例如 /data/agent-harness-eval 或 D:\\ahe-data）")
+        clear_cache = False
+        if "cache_dir" in data:
+            if raw_cache is None or (isinstance(raw_cache, str) and not raw_cache.strip()):
+                clear_cache = True
+                raw_cache = None
+            else:
+                if not isinstance(raw_cache, str):
+                    raise ValueError("缓存目录必须为字符串路径")
+                if not Path(raw_cache.strip()).expanduser().is_absolute():
+                    raise ValueError("缓存目录请填写绝对路径")
+        if raw_data is None and not clear_cache and raw_cache is None:
+            raise ValueError("请至少提供 data_dir 或 cache_dir")
+        save_user_config(
+            data_dir=raw_data.strip() if isinstance(raw_data, str) else None,
+            cache_dir=raw_cache.strip() if isinstance(raw_cache, str) else None,
+            clear_cache_dir=clear_cache,
+            allow_in_repo=False,
+        )
+        return storage_status(console.root)
+
     static = Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static), name="static")
 

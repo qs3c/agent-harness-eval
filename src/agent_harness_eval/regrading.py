@@ -35,7 +35,9 @@ TRANSIENT = (
 
 
 def state_root():
-    root = Path.home() / ".cache/agent-harness-eval/regrading"
+    from .paths import default_cache_dir
+
+    root = default_cache_dir() / "regrading"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root
 

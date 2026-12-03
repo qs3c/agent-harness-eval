@@ -1,6 +1,9 @@
 import argparse
 from pathlib import Path
 
+from .paths import add_data_dir_args, resolve_data_dir
+
+
 def main():
     p = argparse.ArgumentParser(
         description="Agent harness evaluation workbench (Harbor)"
@@ -29,20 +32,30 @@ def main():
     q.add_argument("id")
     q = sub.add_parser("manager", help="独立本机执行进程；关闭 Web 不停止实验")
     q.add_argument("action", choices=["start", "run", "status", "stop"])
-    q.add_argument("--root", type=Path, default=Path.cwd())
+    add_data_dir_args(q)
     q.add_argument("--allow-live", action="store_true")
     q.add_argument("--cancel", action="store_true", help="停止时取消队列和在途作业；默认排空当前作业")
     q = sub.add_parser("operation", help="查询或控制统一作业")
     q.add_argument("action", choices=["list", "query", "pause", "resume", "cancel", "acknowledge"])
     q.add_argument("id", nargs="?")
-    q.add_argument("--root", type=Path, default=Path.cwd())
+    add_data_dir_args(q)
     q.add_argument("--acknowledge-cleanup", action="store_true", help="确认已检查中断执行的进程、容器和外部请求；不重跑")
     q = sub.add_parser("workspace-import", help="预览旧格式导入；--apply 才写新索引，不调度旧作业")
-    q.add_argument("--root", type=Path, default=Path.cwd())
+    add_data_dir_args(q)
     q.add_argument("--regrading-root", type=Path)
     q.add_argument("--apply", action="store_true")
+    q = sub.add_parser("config", help="查看或设置全局用户数据目录与缓存目录（写入 config.json，避免占满系统盘）")
+    q.add_argument("action", choices=["show", "set-data-dir", "set-cache-dir", "clear-cache-dir"])
+    q.add_argument("path", nargs="?", type=Path, help="要保存的大容量磁盘路径（set-data-dir / set-cache-dir 时必填）")
+    q.add_argument("--allow-in-repo-data", action="store_true", help="允许指向平台源码仓库内（仅限开发调试）")
+    q = sub.add_parser("migrate-data", help="将旧仓库内的用户数据安全迁移到独立 DATA_DIR（默认仅预览，--apply 才复制）")
+    q.add_argument("--from", dest="source", type=Path, default=Path.cwd(), help="旧工作区/仓库根目录（默认当前目录）")
+    q.add_argument("--to", dest="target", type=Path, default=None, help="目标用户数据目录（未配置全局 data_dir 时必填）")
+    q.add_argument("--include-experiments", action="store_true", help="同时复制旧目录的 experiments/（默认跳过以避免复制内置模板）")
+    q.add_argument("--set-default", action="store_true", help="迁移成功后自动将目标目录写入全局 config.json")
+    q.add_argument("--apply", action="store_true", help="执行实际复制与控制台路径重写（保留源目录文件）")
     q = sub.add_parser("serve", help="启动本机评测控制台")
-    q.add_argument("--root", type=Path, default=Path.cwd())
+    add_data_dir_args(q)
     q.add_argument("--port", type=int, default=8765)
     q.add_argument(
         "--host", default="127.0.0.1", help="监听的具体 IP 地址（例如 Tailscale IP）"
@@ -58,6 +71,7 @@ def main():
         q.add_argument("config", type=Path)
         if name == "run":
             q.add_argument("--output", type=Path, required=True)
+            add_data_dir_args(q)
             q.add_argument(
                 "--resume",
                 action="store_true",
@@ -99,7 +113,7 @@ def main():
     q.add_argument("--dataset", default="princeton-nlp/SWE-bench_Verified")
     q.add_argument("--run-id", required=True)
     q.add_argument("--execute", action="store_true")
-    q.add_argument("--root", type=Path, default=Path.cwd())
+    add_data_dir_args(q)
     q = sub.add_parser("swe-grade-work", help="内部官方评分 Worker")
     q.add_argument("job")
     q.add_argument("--root", type=Path, required=True)
@@ -159,18 +173,20 @@ def main():
         import json
         from .operations.manager import Manager, ensure, status, stop
 
+        root = resolve_data_dir(args.root, allow_in_repo=args.allow_in_repo_data)
         if args.action == "run":
-            Manager(args.root, allow_live=args.allow_live).run()
+            Manager(root, allow_live=args.allow_live).run()
         else:
-            result = (ensure(args.root, allow_live=args.allow_live) if args.action == "start"
-                      else stop(args.root, cancel=args.cancel) if args.action == "stop" else status(args.root))
+            result = (ensure(root, allow_live=args.allow_live) if args.action == "start"
+                      else stop(root, cancel=args.cancel) if args.action == "stop" else status(root))
             print(json.dumps(result, ensure_ascii=False))
         return
     if args.command == "operation":
         import json
         from .operations.commands import Commands
 
-        commands = Commands(args.root)
+        root = resolve_data_dir(args.root, allow_in_repo=args.allow_in_repo_data)
+        commands = Commands(root)
         if args.action != "list" and not args.id:
             p.error("operation requires an id")
         if args.action == "acknowledge":
@@ -191,8 +207,37 @@ def main():
         import json
         from .workspace.legacy import import_legacy
 
-        print(json.dumps(import_legacy(args.root, regrading_root=args.regrading_root,
+        root = resolve_data_dir(args.root, allow_in_repo=args.allow_in_repo_data)
+        print(json.dumps(import_legacy(root, regrading_root=args.regrading_root,
                                       dry_run=not args.apply), ensure_ascii=False, indent=2))
+        return
+    if args.command == "config":
+        import json
+        from .paths import save_user_config, storage_status
+
+        if args.action == "show":
+            print(json.dumps(storage_status(), ensure_ascii=False, indent=2))
+            return
+        if args.action == "clear-cache-dir":
+            save_user_config(clear_cache_dir=True)
+            print(json.dumps(storage_status(), ensure_ascii=False, indent=2))
+            return
+        if not args.path:
+            p.error(f"config {args.action} requires a path argument")
+        if args.action == "set-data-dir":
+            save_user_config(data_dir=args.path, allow_in_repo=args.allow_in_repo_data)
+        else:
+            save_user_config(cache_dir=args.path, allow_in_repo=args.allow_in_repo_data)
+        print(json.dumps(storage_status(), ensure_ascii=False, indent=2))
+        return
+    if args.command == "migrate-data":
+        import json
+        from .migration import migrate_data
+
+        print(json.dumps(migrate_data(args.source, args.target, apply=args.apply,
+                                      include_experiments=args.include_experiments,
+                                      set_default=args.set_default),
+                         ensure_ascii=False, indent=2))
         return
 
     from .config import load
@@ -207,8 +252,9 @@ def main():
 
         from .web import create_app
 
+        root = resolve_data_dir(args.root, allow_in_repo=args.allow_in_repo_data)
         uvicorn.run(
-            create_app(args.root, args.allow_live, args.recover, bind_host=args.host),
+            create_app(root, args.allow_live, args.recover, bind_host=args.host),
             host=args.host,
             port=args.port,
         )
@@ -229,8 +275,8 @@ def main():
             from .operations.manager import ensure
             from .operations.submission import submit_experiment, wait
 
-            exp = load(args.config)
-            root = Path.cwd()
+            root = resolve_data_dir(args.root, allow_in_repo=args.allow_in_repo_data)
+            exp = load(args.config, data_dir=root)
             ensure(root, allow_live=exp.model.mode == "live" or bool(exp.guardian and exp.guardian.model))
             job = submit_experiment(root, exp, args.output, resume=args.resume, workbench_repair=args.workbench_repair)
             print("Operation: " + job["id"], flush=True)
@@ -302,11 +348,12 @@ def main():
             from .operations.commands import Commands
             from .operations.submission import wait
 
-            current = status(args.root)
-            ensure(args.root, allow_live=current.get("allow_live", False))
-            job = submit(args.root, args.predictions, args.dataset, args.run_id, Path.cwd())
+            root = resolve_data_dir(args.root, allow_in_repo=args.allow_in_repo_data)
+            current = status(root)
+            ensure(root, allow_live=current.get("allow_live", False))
+            job = submit(root, args.predictions, args.dataset, args.run_id, Path.cwd())
             print("Operation: " + job["id"], flush=True)
-            result = wait(Commands(args.root), job["id"])
+            result = wait(Commands(root), job["id"])
             if result["status"] != "completed":
                 raise SystemExit(result["error"] or result["status"])
 

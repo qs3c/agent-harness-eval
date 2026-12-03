@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import Field
 
 from ..config import Experiment, Strict, load
+from ..paths import builtin_assets_dir
 from ..provenance import validate_tree, write_json
 from .safety import now, read_json, safe_file
 
@@ -162,10 +163,36 @@ class Submission(Strict):
     official_regrade: bool | None = None
 
 
+def _template_sources(console):
+    """Merge read-only built-in templates with user templates in DATA_DIR/experiments."""
+    entries = {}
+    builtin_dir = builtin_assets_dir() / "experiments"
+    if builtin_dir.is_dir():
+        for path in sorted(builtin_dir.glob("*.json")):
+            entries[path.stem] = (builtin_dir, path, "builtin")
+    user_dir = console.root / "experiments"
+    if user_dir.is_dir():
+        for path in sorted(user_dir.glob("*.json")):
+            entries[path.stem] = (user_dir, path, "user")
+    return [entries[key] for key in sorted(entries)]
+
+
+def _resolve_template_path(console, template_id: str) -> Path:
+    user_dir = console.root / "experiments"
+    user_candidate = user_dir / (template_id + ".json")
+    if user_dir.is_dir() and (user_candidate.exists() or user_candidate.is_symlink()):
+        return safe_file(user_dir, user_candidate)
+    builtin_dir = builtin_assets_dir() / "experiments"
+    builtin_candidate = builtin_dir / (template_id + ".json")
+    if builtin_dir.is_dir() and builtin_candidate.is_file():
+        return safe_file(builtin_dir, builtin_candidate)
+    return safe_file(user_dir, user_candidate)
+
+
 def list_templates(console):
     rows = []
-    for path in sorted((console.root / "experiments").glob("*.json")):
-        data = read_json(console.root / "experiments", path)
+    for base_dir, path, origin in _template_sources(console):
+        data = read_json(base_dir, path)
         if not data:
             continue
         try:
@@ -174,7 +201,7 @@ def list_templates(console):
             continue
         error = None
         try:
-            load(path)
+            load(path, data_dir=console.root)
         except (ValueError, OSError) as exc:
             error = str(exc)
         if exp.model.mode == "live" and not console.allow_live:
@@ -198,6 +225,7 @@ def list_templates(console):
         rows.append(
             {
                 "id": path.stem,
+                "origin": origin,
                 "name": exp.name,
                 "mode": exp.model.mode,
                 "model": exp.model.name,
@@ -287,11 +315,12 @@ def prepare_submission(console, data, *, authorization=True):
     request = Submission.model_validate(data)
     if console.blocked:
         raise ValueError(console.blocked)
-    path = safe_file(
-        console.root / "experiments",
-        console.root / "experiments" / (request.template + ".json"),
+    path = _resolve_template_path(console, request.template)
+    exp = (
+        load(path, validate_agent_artifacts=False, data_dir=console.root)
+        if request.releases
+        else load(path, data_dir=console.root)
     )
-    exp = load(path, validate_agent_artifacts=False) if request.releases else load(path)
     if request.model_mode:
         if not request.releases:
             raise ValueError("显式切换模型模式需要选择已构建 Release")
